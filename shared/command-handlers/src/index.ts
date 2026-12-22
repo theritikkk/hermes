@@ -214,7 +214,7 @@ export async function handleRecordStepResult(
       correlationId: command.executionId,
       eventType: EventTypes.WorkflowExecutionCompleted,
       eventVersion: 1,
-      payload: { executionId: command.executionId },
+      payload: { executionId: command.executionId, workflowName: state.workflowName },
       expectedVersion: stepEvent.sequence,
     });
     published.push(completeEvent);
@@ -230,6 +230,7 @@ export async function handleRecordStepResult(
       eventVersion: 1,
       payload: {
         executionId: command.executionId,
+        workflowName: state.workflowName,
         reason: command.error ?? 'step failed',
       },
       expectedVersion: stepEvent.sequence,

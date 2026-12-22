@@ -419,7 +419,7 @@ module "execution_projection_lambda" {
   dlq_arn       = module.outbox_queue.dlq_arn # reuse outbox DLQ for all workers in dev
 
   eventbridge_pattern = jsonencode({
-    source = ["hermes.command-api", "hermes.outbox-publisher", "hermes.outbox-republisher"]
+    source = ["hermes.command-api", "hermes.outbox-publisher", "hermes.outbox-republisher", { prefix = "hermes.activity." }]
     "detail-type" = [
       "AssetRegistered",
       "WorkflowExecutionStarted",
@@ -886,7 +886,7 @@ module "opensearch_projection_lambda" {
   dlq_arn       = module.outbox_queue.dlq_arn
 
   eventbridge_pattern = jsonencode({
-    source = ["hermes.command-api", "hermes.outbox-publisher", "hermes.outbox-republisher"]
+    source = ["hermes.command-api", "hermes.outbox-publisher", "hermes.outbox-republisher", { prefix = "hermes.activity." }]
     "detail-type" = [
       "WorkflowExecutionStarted",
       "StepCompleted",
@@ -924,7 +924,7 @@ module "usage_projection_lambda" {
   dlq_arn       = module.outbox_queue.dlq_arn
 
   eventbridge_pattern = jsonencode({
-    source = ["hermes.command-api", "hermes.outbox-publisher", "hermes.outbox-republisher"]
+    source = ["hermes.command-api", "hermes.outbox-publisher", "hermes.outbox-republisher", { prefix = "hermes.activity." }]
     "detail-type" = [
       "WorkflowExecutionStarted",
       "StepCompleted",

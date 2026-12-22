@@ -55,11 +55,13 @@ export interface StepFailedPayload {
 
 export interface WorkflowExecutionCompletedPayload {
   executionId: string;
+  workflowName?: string;
   output?: Record<string, unknown>;
 }
 
 export interface WorkflowExecutionFailedPayload {
   executionId: string;
+  workflowName?: string;
   reason: string;
   failedStep?: string;
 }

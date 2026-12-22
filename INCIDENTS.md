@@ -46,10 +46,11 @@ During integration testing, event publishing lag between DynamoDB event store wr
 - **Impact**: Transient read model inconsistency (repaired automatically on subsequent event processing).
 
 ### Resolution & Prevention
-1. Updated `execution-projection` handler (`services/event-projections/execution-projection/src/handler.ts`) to inspect `event.sequence` number on incoming events.
-2. Implemented Optimistic Sequence Guard: ignore incoming events with `sequence < current_sequence` recorded in DynamoDB.
-3. Enforced sequence update condition `SET sequence = :seq WHERE sequence < :seq OR attribute_not_exists(sequence)`.
-4. Result: Guaranteed monotonic state transitions regardless of arrival order.
+> Corrected 2026-12-23: this section used to describe a sequence guard that was not in the code.
+
+1. The projection writes status, start facts and each step under a guard: the update applies only if the event's `sequence` is newer than the one that last wrote that group of fields.
+2. The audit record and the counters are written in one transaction. The audit key contains the event id, so a redelivered event is not counted twice.
+3. `execution-projection.integration.test.ts` runs the handler against DynamoDB Local with events in order, out of order, and delivered twice.
 
 ---
 

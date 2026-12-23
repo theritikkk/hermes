@@ -52,7 +52,7 @@ Event Store
 
 ```text
 [ Client / Tenant App ] 
-         │  (JWT Token + x-tenant-id)
+         │  (JWT Token)
          ▼
  ┌────────────────────────────────────────────────────────────────────────┐
  │ API Gateway HTTP API + AWS WAFv2 (Rate Limiting & AWS Managed Rules)   │
@@ -129,6 +129,7 @@ AWS_REGION=ap-south-1 ./scripts/deploy-lambdas.sh dev
 ```bash
 AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
 ```
+*Needs a Cognito ID token in `AUTH_TOKEN`: see [Getting a token](DEVELOPMENT.md#getting-a-token).*
 
 ### 5. Run the Full Cross-Language Verification Suite
 ```bash

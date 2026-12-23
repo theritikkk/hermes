@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Security
+- `command-api` and `query-api` answer HTTP 401 to every request without a verified Cognito login. Tenant and role are read only from the verified token; the `x-tenant-id` and `x-role` headers are ignored.
+- The Cognito JWT authorizer is on by default (`enable_jwt_authorizer = true`).
+- Groups are read correctly when API Gateway sends them as one string.
+- The smoke test, both load tests and the manual checks now need a token in `AUTH_TOKEN`.
+
+---
+
 ## [v1.0.0] - 2026-08-11 — Initial Production-Inspired Release
 
 ### Summary

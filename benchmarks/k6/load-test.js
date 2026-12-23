@@ -8,11 +8,11 @@ import { check, sleep } from 'k6';
  *   TARGET_URL      - Live API Gateway URL (mandatory)
  *   PROFILE         - smoke | baseline | stress (default: baseline)
  *   TENANT_ID       - Tenant ID (default: tenant-benchmark)
- *   AUTH_TOKEN      - Optional Cognito Bearer Token
+ *   AUTH_TOKEN      - Cognito ID token (mandatory, see "Getting a token" in DEVELOPMENT.md)
  *
  * Usage:
  *   export TARGET_URL="https://<api-id>.execute-api.ap-south-1.amazonaws.com"
- *   k6 run --env TARGET_URL=$TARGET_URL --env PROFILE=smoke benchmarks/k6/load-test.js
+ *   k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN --env PROFILE=smoke benchmarks/k6/load-test.js
  */
 
 const profile = (__ENV.PROFILE || 'baseline').toLowerCase();
@@ -53,6 +53,9 @@ export default function () {
   if (!API_URL) {
     throw new Error('TARGET_URL or API_URL environment variable is required.');
   }
+  if (!AUTH_TOKEN) {
+    throw new Error('AUTH_TOKEN environment variable is required.');
+  }
 
   const payload = JSON.stringify({
     s3Key: `k6-benchmarks/${TENANT_ID}/${__VU}-${__ITER}-${Date.now()}.pdf`,
@@ -63,13 +66,8 @@ export default function () {
 
   const headers = {
     'Content-Type': 'application/json',
-    'x-tenant-id': TENANT_ID,
-    'x-role': 'User',
+    Authorization: `Bearer ${AUTH_TOKEN}`,
   };
-
-  if (AUTH_TOKEN) {
-    headers['Authorization'] = `Bearer ${AUTH_TOKEN}`;
-  }
 
   const res = http.post(`${API_URL}/assets`, payload, { headers });
 

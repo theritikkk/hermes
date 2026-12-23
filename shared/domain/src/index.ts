@@ -272,46 +272,57 @@ export class RBACError extends Error {
   }
 }
 
+/** Thrown when a request carries no verified login. Handlers answer it with HTTP 401. */
+export class UnauthenticatedError extends Error {
+  constructor(message = 'Authentication required') {
+    super(message);
+    this.name = 'UnauthenticatedError';
+  }
+}
+
+/**
+ * Reads a group or role claim into a list of role names.
+ *
+ * Tokens carry `cognito:groups` as an array, but the API Gateway HTTP API hands
+ * array claims to Lambda as one string, such as "[Admin User]".
+ */
+function parseRoles(rawGroups: unknown): Role[] {
+  if (Array.isArray(rawGroups)) return rawGroups.map(String) as Role[];
+  if (typeof rawGroups !== 'string') return ['User'];
+
+  const list = /^\[(.*)\]$/.exec(rawGroups.trim());
+  if (!list) return [rawGroups as Role];
+  return list[1].split(/[\s,]+/).filter(Boolean) as Role[];
+}
+
+/**
+ * Builds the caller's identity from the JWT claims that API Gateway has verified.
+ *
+ * Nothing else in the request is trusted. The client writes the headers and the
+ * body, so a tenant or a role found there is never proof of who is calling. A
+ * request without verified claims is refused, even if the authorizer is missing
+ * from the route.
+ */
 export function extractAuthContext(event: any): AuthContext {
   const claims = event.requestContext?.authorizer?.jwt?.claims;
+  if (!claims) throw new UnauthenticatedError();
 
-  if (claims) {
-    const tenantId = (
-      claims['custom:tenantId'] ??
-      claims['custom:tenant_id'] ??
-      claims['tenantId'] ??
-      DEFAULT_TENANT_ID
-    ) as string;
+  const tenantId = (
+    claims['custom:tenantId'] ??
+    claims['custom:tenant_id'] ??
+    claims['tenantId'] ??
+    DEFAULT_TENANT_ID
+  ) as string;
 
-    const userId = (
-      claims['sub'] ??
-      claims['username'] ??
-      'anonymous'
-    ) as string;
+  const userId = (
+    claims['sub'] ??
+    claims['username'] ??
+    'anonymous'
+  ) as string;
 
-    const rawGroups = claims['cognito:groups'] ?? claims['roles'] ?? claims['custom:role'];
-    const roles: Role[] = Array.isArray(rawGroups)
-      ? (rawGroups.map(String) as Role[])
-      : typeof rawGroups === 'string'
-      ? ([rawGroups] as Role[])
-      : ['User'];
+  const roles = parseRoles(claims['cognito:groups'] ?? claims['roles'] ?? claims['custom:role']);
 
-    return { tenantId, userId, roles, isAuthenticated: true };
-  }
-
-  // Fallback for unauthenticated / header-based dev access
-  const headerTenant = event.headers?.['x-tenant-id'] || event.headers?.['X-Tenant-ID'];
-  const headerRole = event.headers?.['x-role'] || event.headers?.['X-Role'];
-  const roles: Role[] = headerRole
-    ? [headerRole as Role]
-    : ['Admin', 'User', 'Service'];
-
-  return {
-    tenantId: headerTenant || DEFAULT_TENANT_ID,
-    userId: 'dev-user',
-    roles,
-    isAuthenticated: false,
-  };
+  return { tenantId, userId, roles, isAuthenticated: true };
 }
 
 export function enforceTenantIsolation(auth: AuthContext, requestedTenantId?: string): string {

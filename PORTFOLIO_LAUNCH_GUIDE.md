@@ -65,10 +65,10 @@ AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
 export TARGET_URL=$(cd infra/environments/dev && terraform output -raw http_api_endpoint)
 
 # Run k6 load test
-k6 run --env TARGET_URL=$TARGET_URL benchmarks/k6/load-test.js
+k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN benchmarks/k6/load-test.js
 
 # Export raw JSON metrics to repository
-k6 run --env TARGET_URL=$TARGET_URL --out json=benchmarks/k6/results.json benchmarks/k6/load-test.js
+k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN --out json=benchmarks/k6/results.json benchmarks/k6/load-test.js
 ```
 
 ---

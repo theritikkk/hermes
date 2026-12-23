@@ -6,6 +6,7 @@ import {
   enforceRBAC,
   TenantIsolationError,
   RBACError,
+  UnauthenticatedError,
   aggregatePk,
   eventSk,
   idempotencyKey,
@@ -63,27 +64,36 @@ describe('Auth & RBAC tests', () => {
       assert.equal(auth.userId, 'user-123');
     });
 
-    test('7. No JWT claims, x-tenant-id header -> uses header tenant, isAuthenticated=false', () => {
-      const event = { headers: { 'x-tenant-id': 'tenant-hdr' } };
-      const auth = extractAuthContext(event);
-      assert.equal(auth.tenantId, 'tenant-hdr');
-      assert.equal(auth.isAuthenticated, false);
+    test('7. Groups as the string API Gateway sends -> one role per group', () => {
+      const roles = (groups: string) =>
+        extractAuthContext({
+          requestContext: { authorizer: { jwt: { claims: { 'cognito:groups': groups } } } },
+        }).roles;
+      assert.deepEqual(roles('[Admin User]'), ['Admin', 'User']);
+      assert.deepEqual(roles('[Service]'), ['Service']);
+      assert.deepEqual(roles('[]'), []);
     });
 
-    test('8. No JWT claims, x-role header -> uses header role', () => {
-      const event = { headers: { 'x-role': 'Admin' } };
-      const auth = extractAuthContext(event);
-      assert.deepEqual(auth.roles, ['Admin']);
-      assert.equal(auth.isAuthenticated, false);
+    test('8. No JWT claims -> refused', () => {
+      assert.throws(() => extractAuthContext({}), UnauthenticatedError);
+      assert.throws(() => extractAuthContext({ requestContext: {} }), UnauthenticatedError);
     });
 
-    test('9. No auth at all -> defaults', () => {
-      const event = {};
+    test('9. No JWT claims, role and tenant in headers -> still refused', () => {
+      const event = { headers: { 'x-role': 'Admin', 'x-tenant-id': 'tenant-hdr' } };
+      assert.throws(() => extractAuthContext(event), UnauthenticatedError);
+    });
+
+    test('10. JWT claims and headers disagree -> only the claims count', () => {
+      const event = {
+        headers: { 'x-role': 'Admin', 'x-tenant-id': 'tenant-hdr' },
+        requestContext: {
+          authorizer: { jwt: { claims: { 'custom:tenantId': 'tenant-1', 'cognito:groups': ['User'] } } },
+        },
+      };
       const auth = extractAuthContext(event);
-      assert.equal(auth.tenantId, DEFAULT_TENANT_ID);
-      assert.equal(auth.userId, 'dev-user');
-      assert.deepEqual(auth.roles, ['Admin', 'User', 'Service']);
-      assert.equal(auth.isAuthenticated, false);
+      assert.equal(auth.tenantId, 'tenant-1');
+      assert.deepEqual(auth.roles, ['User']);
     });
   });
 

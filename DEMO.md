@@ -22,16 +22,17 @@ This script provides a structured guide for presenting a live demonstration of H
 - Point out KMS Customer Key rotation (`enable_key_rotation = true`), S3 Glacier lifecycle rules, and AWS WAFv2 Web ACL (`RateLimitPerIP`).
 
 ### 4. Live Command Execution: `POST /assets` (5:00 - 6:30)
+- Before the demo, put a token for `tenant-alpha` in `AUTH_TOKEN` ([Getting a token](DEVELOPMENT.md#getting-a-token)).
 - Execute `POST /assets` command via `curl` or `./scripts/dev.sh`:
   ```bash
   curl -i -X POST "https://tuyyhzi8w7.execute-api.ap-south-1.amazonaws.com/assets" \
     -H "Content-Type: application/json" \
-    -H "x-tenant-id: tenant-alpha" \
-    -H "x-role: User" \
+    -H "Authorization: Bearer $AUTH_TOKEN" \
     -d '{"s3Key":"invoice-2026.pdf","workflowName":"document-pipeline-v1"}'
   ```
 - Demonstrate **Tenant Isolation & RBAC**:
-  - Show header `x-tenant-id: tenant-alpha` with body `tenantId: tenant-beta` triggering HTTP 403 `TenantIsolationError`.
+  - Show a `tenant-alpha` token with body `tenantId: tenant-beta` triggering HTTP 403 `TenantIsolationError`.
+  - Show the same call without a token triggering HTTP 401.
 
 ### 5. EventBridge & Step Functions Orchestration (6:30 - 8:30)
 - Show EventBridge bus `hermes-dev-events` routing `WorkflowExecutionStarted` to Step Functions state machine `document-pipeline-v1`.
@@ -41,7 +42,8 @@ This script provides a structured guide for presenting a live demonstration of H
 ### 6. CQRS Read Model & Query API (8:30 - 10:00)
 - Execute `GET /executions/{executionId}` query:
   ```bash
-  curl -s "https://tuyyhzi8w7.execute-api.ap-south-1.amazonaws.com/executions/<executionId>"
+  curl -s -H "Authorization: Bearer $AUTH_TOKEN" \
+    "https://tuyyhzi8w7.execute-api.ap-south-1.amazonaws.com/executions/<executionId>"
   ```
 - Highlight $O(1)$ DynamoDB `GetItem` response latency (< 15ms).
 

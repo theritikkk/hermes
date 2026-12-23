@@ -67,7 +67,7 @@ The repository curates 24 high-resolution production and runtime evidence screen
    - Transparent schema evolution (v1 → v2) via zero-downtime upcaster pipeline ([`docs/SCHEMA_VERSIONING.md`](docs/SCHEMA_VERSIONING.md)).
 
 4. **Security & Threat Defense**:
-   - Cognito JWT authentication, mandatory `x-tenant-id` header extraction, role-based authorization (Admin, User, Service), and STRIDE threat analysis ([`THREAT_MODEL.md`](THREAT_MODEL.md)).
+   - Cognito JWT authentication, tenant and role taken only from the verified token, role-based authorization (Admin, User, Service), and STRIDE threat analysis ([`THREAT_MODEL.md`](THREAT_MODEL.md)).
 
 ---
 

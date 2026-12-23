@@ -6,8 +6,10 @@ import {
   extractAuthContext,
   enforceTenantIsolation,
   enforceRBAC,
+  AuthContext,
   TenantIsolationError,
   RBACError,
+  UnauthenticatedError,
 } from '@hermes/domain';
 import { DynamoEventStore, EventBridgePublisher } from '@hermes/event-store';
 import { handleRegisterAsset, handleRecordStepResult } from '@hermes/command-handlers';
@@ -24,10 +26,22 @@ function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
 }
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
-  const auth = extractAuthContext(event);
+  const correlationId = randomUUID();
+
+  let auth: AuthContext;
+  try {
+    auth = extractAuthContext(event);
+  } catch (err) {
+    if (!(err instanceof UnauthenticatedError)) throw err;
+    createLogger({ service: 'command-api', correlationId }).warn('request without a verified login refused', {
+      path: event.rawPath,
+    });
+    return json(401, { error: err.message });
+  }
+
   const log = createLogger({
     service: 'command-api',
-    correlationId: randomUUID(),
+    correlationId,
     tenantId: auth.tenantId,
     userId: auth.userId,
   });

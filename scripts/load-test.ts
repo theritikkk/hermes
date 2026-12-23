@@ -13,6 +13,7 @@
  *
  * Safety:
  *   - Requires explicit BASE_URL (fails on placeholders).
+ *   - Requires AUTH_TOKEN, a Cognito ID token (see "Getting a token" in DEVELOPMENT.md).
  *   - Requires --yes or CONFIRM_NON_PROD=true confirmation.
  *   - Automatic circuit breaker abort if consecutive error rate exceeds 50%.
  *   - Hard limit on max concurrency (max 50).
@@ -115,7 +116,7 @@ function printBanner() {
   console.log(`  Workflow       : ${WORKFLOW_NAME} (v${WORKFLOW_VERSION})`);
   console.log(`  Concurrency    : ${CONCURRENCY} workers`);
   console.log(`  Total Requests : ${TOTAL_REQUESTS}`);
-  console.log(`  Auth           : ${AUTH_TOKEN ? 'Bearer Token configured' : 'None (IAM / dev role headers)'}`);
+  console.log(`  Auth           : ${AUTH_TOKEN ? 'Bearer Token configured' : 'None (dry run only)'}`);
   console.log(`  Dry Run        : ${isDryRun ? 'YES (Simulated)' : 'NO (Live Traffic)'}`);
   console.log('================================================================\n');
 }
@@ -187,8 +188,6 @@ async function sendSingleRequest(index: number): Promise<RequestResult> {
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'x-tenant-id': TENANT_ID,
-    'x-role': 'User',
   };
 
   if (AUTH_TOKEN) {
@@ -312,6 +311,12 @@ async function main() {
     console.error('ERROR: BASE_URL environment variable is required.');
     console.error('Example: export BASE_URL="https://<api-id>.execute-api.ap-south-1.amazonaws.com"');
     console.error('Or run in dry-run mode with: npx tsx scripts/load-test.ts --dry-run');
+    process.exit(1);
+  }
+
+  if (!isDryRun && !AUTH_TOKEN) {
+    console.error('ERROR: AUTH_TOKEN environment variable is required: the API answers 401 without a login.');
+    console.error('See "Getting a token" in DEVELOPMENT.md.');
     process.exit(1);
   }
 

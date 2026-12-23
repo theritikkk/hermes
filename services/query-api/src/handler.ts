@@ -5,8 +5,10 @@ import {
   extractAuthContext,
   enforceTenantIsolation,
   enforceRBAC,
+  AuthContext,
   TenantIsolationError,
   RBACError,
+  UnauthenticatedError,
 } from '@hermes/domain';
 import { createLogger } from '@hermes/observability';
 
@@ -21,9 +23,18 @@ function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
 }
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
-  const auth = extractAuthContext(event);
-  const log = createLogger({ service: 'query-api', tenantId: auth.tenantId, userId: auth.userId });
   const path = event.rawPath;
+
+  let auth: AuthContext;
+  try {
+    auth = extractAuthContext(event);
+  } catch (err) {
+    if (!(err instanceof UnauthenticatedError)) throw err;
+    createLogger({ service: 'query-api' }).warn('request without a verified login refused', { path });
+    return json(401, { error: err.message });
+  }
+
+  const log = createLogger({ service: 'query-api', tenantId: auth.tenantId, userId: auth.userId });
 
   try {
     // Enforce base read access (User, Admin, or Service role required)

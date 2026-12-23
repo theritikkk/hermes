@@ -112,7 +112,7 @@ Hermes serves multiple enterprise tenants on a shared platform. Strict tenant da
 
 ### Consequences
 - **Positive**: Defense-in-depth security at both API Gateway and application handler layers, zero risk of tenant data leak.
-- **Negative**: JWT token management required for testing (handled via dev header fallback mode in local test scripts).
+- **Negative**: Every call needs a token, also in testing. Unit tests build the claims themselves; the smoke and load tests take a Cognito ID token in `AUTH_TOKEN`.
 
 ---
 

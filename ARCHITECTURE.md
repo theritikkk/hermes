@@ -233,7 +233,7 @@ graph TD
 | S3 | `hermes-dev-raw-<account>` | Raw asset storage |
 | S3 | `hermes-dev-replay-checkpoints-<account>` | Replay checkpoint storage |
 | OpenSearch | `hermes-dev-search` | Full-text search over execution outputs |
-| Cognito | `hermes-dev-users` | Auth (wiring to API Gateway deferred) |
+| Cognito | `hermes-dev-users` | Login for every API Gateway route (JWT authorizer) |
 | SNS | `hermes-dev-ops-alerts` | Operational alarm notifications |
 
 ---

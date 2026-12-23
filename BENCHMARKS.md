@@ -2,7 +2,7 @@
 
 > **Integrity Notice**: This document contains **engineering SLA targets and architectural latency estimates**, not measured production results.  
 > To generate real benchmark data, run the k6 load test script against your live deployment:  
-> `export TARGET_URL=<api-gateway-url> && k6 run benchmarks/k6/load-test.js`
+> `export TARGET_URL=<api-gateway-url> AUTH_TOKEN=<cognito-id-token> && k6 run benchmarks/k6/load-test.js`
 
 ---
 
@@ -32,10 +32,10 @@ The k6 load test script is at [`benchmarks/k6/load-test.js`](benchmarks/k6/load-
 export TARGET_URL="https://<api-gateway-id>.execute-api.ap-south-1.amazonaws.com"
 
 # 3. Run the load test
-k6 run --env TARGET_URL=$TARGET_URL benchmarks/k6/load-test.js
+k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN benchmarks/k6/load-test.js
 
 # 4. Export raw results
-k6 run --env TARGET_URL=$TARGET_URL --out json=benchmarks/k6/results.json benchmarks/k6/load-test.js
+k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN --out json=benchmarks/k6/results.json benchmarks/k6/load-test.js
 ```
 
 The raw results file (`benchmarks/k6/results.json`) in this repository contains a placeholder template showing the expected JSON schema. It will be replaced with real output once the load test is run against a live deployment.

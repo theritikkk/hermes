@@ -15,6 +15,9 @@
 # ./scripts/smoke-test.sh                          # uses outputs from terraform output
 # API_URL=https://... AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
 #
+# AUTH_TOKEN must hold a Cognito ID token of a caller in the User group.
+# "Getting a token" in DEVELOPMENT.md shows how to get one.
+#
 # Prerequisites: aws-cli v2, curl, jq
 # Exit code: 0 = all assertions passed, non-zero = failure
 
@@ -46,6 +49,10 @@ if [ -z "${API_URL:-}" ]; then
   fail "API_URL is not set and could not be resolved from terraform output."
 fi
 
+if [ -z "${AUTH_TOKEN:-}" ]; then
+  fail "AUTH_TOKEN is not set. See \"Getting a token\" in DEVELOPMENT.md."
+fi
+
 # Resolve DLQ URL
 if [ -z "${DLQ_URL:-}" ]; then
   DLQ_URL="$(cd "$INFRA_DIR" && terraform output -raw outbox_dlq_url 2>/dev/null || true)"
@@ -75,6 +82,7 @@ header "Layer 1  POST /assets"
 
 RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "$API_URL/assets" \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $AUTH_TOKEN" \
   -d "{\"s3Key\":\"$S3_KEY\",\"workflowName\":\"document-pipeline-v1\"}")
 
 HTTP_BODY=$(echo "$RESPONSE" | awk 'NR>1{print prev} {prev=$0}')
@@ -186,7 +194,9 @@ pass "Read model item written (status=$READ_MODEL_STATUS)"
 # 
 header "Layer 8  GET /executions/{executionId}"
 
-QUERY_RESPONSE=$(curl -s -w "\n%{http_code}" "$API_URL/executions/$EXECUTION_ID")
+QUERY_RESPONSE=$(curl -s -w "\n%{http_code}" \
+  -H "Authorization: Bearer $AUTH_TOKEN" \
+  "$API_URL/executions/$EXECUTION_ID")
 QUERY_BODY=$(echo "$QUERY_RESPONSE" | awk 'NR>1{print prev} {prev=$0}')
 QUERY_CODE=$(echo "$QUERY_RESPONSE" | tail -n 1)
 

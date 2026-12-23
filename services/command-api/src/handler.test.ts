@@ -8,11 +8,15 @@ process.env.EVENT_BUS_NAME = 'test-event-bus';
 
 import { handler } from './handler';
 
+type Caller = { role: string; tenantId: string };
+
+/** Builds an event as API Gateway sends it. A null caller means nobody has logged in. */
 function createEvent(
   method: string,
   path: string,
   body?: any,
-  headers: Record<string, string> = { 'x-role': 'Admin', 'x-tenant-id': 'tenant-test' }
+  caller: Caller | null = { role: 'Admin', tenantId: 'tenant-test' },
+  headers: Record<string, string> = {}
 ): APIGatewayProxyEventV2 {
   return {
     version: '2.0',
@@ -37,6 +41,15 @@ function createEvent(
       stage: '$default',
       time: '12/Mar/2020:19:03:58 +0000',
       timeEpoch: 1583348638390,
+      ...(caller && {
+        authorizer: {
+          jwt: {
+            // The HTTP API passes the groups array as one string, "[Admin]".
+            claims: { sub: 'user-1', 'custom:tenantId': caller.tenantId, 'cognito:groups': `[${caller.role}]` },
+            scopes: [],
+          },
+        },
+      }),
     },
     body: body ? JSON.stringify(body) : undefined,
     isBase64Encoded: false,
@@ -86,7 +99,7 @@ describe('Command API Handler', () => {
           status: 'completed',
           output: { valid: true },
         },
-        { 'x-role': 'Service', 'x-tenant-id': 'tenant-test' }
+        { role: 'Service', tenantId: 'tenant-test' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 202);
@@ -150,7 +163,7 @@ describe('Command API Handler', () => {
         'POST',
         '/step-results',
         { stepName: 'validate' },
-        { 'x-role': 'Service', 'x-tenant-id': 'tenant-test' }
+        { role: 'Service', tenantId: 'tenant-test' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 400);
@@ -163,7 +176,7 @@ describe('Command API Handler', () => {
         'POST',
         '/step-results',
         { executionId: 'exec-123' },
-        { 'x-role': 'Service', 'x-tenant-id': 'tenant-test' }
+        { role: 'Service', tenantId: 'tenant-test' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 400);
@@ -178,7 +191,7 @@ describe('Command API Handler', () => {
         'POST',
         '/assets',
         { s3Key: 'file.txt' },
-        { 'x-role': 'User', 'x-tenant-id': 'tenant-test' }
+        { role: 'User', tenantId: 'tenant-test' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 202);
@@ -189,7 +202,7 @@ describe('Command API Handler', () => {
         'POST',
         '/assets',
         { s3Key: 'file.txt' },
-        { 'x-role': 'Service', 'x-tenant-id': 'tenant-test' }
+        { role: 'Service', tenantId: 'tenant-test' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 403);
@@ -202,7 +215,7 @@ describe('Command API Handler', () => {
         'POST',
         '/step-results',
         { executionId: 'exec-1', stepName: 'ocr' },
-        { 'x-role': 'Service', 'x-tenant-id': 'tenant-test' }
+        { role: 'Service', tenantId: 'tenant-test' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 202);
@@ -213,7 +226,7 @@ describe('Command API Handler', () => {
         'POST',
         '/step-results',
         { executionId: 'exec-1', stepName: 'ocr' },
-        { 'x-role': 'User', 'x-tenant-id': 'tenant-test' }
+        { role: 'User', tenantId: 'tenant-test' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 403);
@@ -225,7 +238,7 @@ describe('Command API Handler', () => {
           'POST',
           '/assets',
           { s3Key: 'file.txt' },
-          { 'x-role': 'Admin', 'x-tenant-id': 'tenant-test' }
+          { role: 'Admin', tenantId: 'tenant-test' }
         )
       )) as { statusCode: number; body?: string };
       assert.equal(assetRes.statusCode, 202);
@@ -235,10 +248,43 @@ describe('Command API Handler', () => {
           'POST',
           '/step-results',
           { executionId: 'exec-1', stepName: 'ocr' },
-          { 'x-role': 'Admin', 'x-tenant-id': 'tenant-test' }
+          { role: 'Admin', tenantId: 'tenant-test' }
         )
       )) as { statusCode: number; body?: string };
       assert.equal(stepRes.statusCode, 202);
+    });
+  });
+
+  describe('Requests without a verified login', () => {
+    const body = { s3Key: 'file.txt' };
+
+    test('are refused with 401 and store nothing', async () => {
+      const append = mock.method(DynamoEventStore.prototype, 'append', async () => ({}) as any);
+      const result = (await handler(createEvent('POST', '/assets', body, null))) as { statusCode: number };
+      assert.equal(result.statusCode, 401);
+      assert.equal(append.mock.callCount(), 0);
+    });
+
+    test('are refused even when headers name a role and a tenant', async () => {
+      const append = mock.method(DynamoEventStore.prototype, 'append', async () => ({}) as any);
+      const headers = { 'x-role': 'Admin', 'x-tenant-id': 'tenant-test' };
+      for (const path of ['/assets', '/step-results']) {
+        const result = (await handler(createEvent('POST', path, body, null, headers))) as { statusCode: number };
+        assert.equal(result.statusCode, 401);
+      }
+      assert.equal(append.mock.callCount(), 0);
+    });
+
+    test('headers cannot raise the role of a caller who is logged in', async () => {
+      const event = createEvent(
+        'POST',
+        '/step-results',
+        { executionId: 'exec-1', stepName: 'ocr' },
+        { role: 'User', tenantId: 'tenant-test' },
+        { 'x-role': 'Admin' }
+      );
+      const result = (await handler(event)) as { statusCode: number };
+      assert.equal(result.statusCode, 403);
     });
   });
 
@@ -248,7 +294,7 @@ describe('Command API Handler', () => {
         'POST',
         '/assets',
         { s3Key: 'file.txt', tenantId: 'tenant-other' },
-        { 'x-role': 'User', 'x-tenant-id': 'tenant-caller' }
+        { role: 'User', tenantId: 'tenant-caller' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 403);
@@ -261,7 +307,7 @@ describe('Command API Handler', () => {
         'POST',
         '/assets',
         { s3Key: 'file.txt', tenantId: 'tenant-other' },
-        { 'x-role': 'Admin', 'x-tenant-id': 'tenant-caller' }
+        { role: 'Admin', tenantId: 'tenant-caller' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 202);

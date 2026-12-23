@@ -9,6 +9,7 @@ import {
   enforceRBAC,
   TenantIsolationError,
   RBACError,
+  UnauthenticatedError,
   DEFAULT_TENANT_ID,
   EventTypes,
   AggregateTypes,
@@ -92,26 +93,18 @@ describe('Phase 7 AuthContext & JWT Claim Extraction', () => {
     assert.deepEqual(auth.roles, ['User']);
   });
 
-  test('falls back to header values or default tenant when unauthenticated in dev mode', () => {
-    const mockEvent = {
-      headers: {
-        'x-tenant-id': 'tenant-test',
-        'x-role': 'User',
-      },
-    };
-
-    const auth = extractAuthContext(mockEvent);
-    assert.equal(auth.tenantId, 'tenant-test');
-    assert.deepEqual(auth.roles, ['User']);
-    assert.equal(auth.isAuthenticated, false);
+  test('refuses a request without claims, whatever its headers say', () => {
+    assert.throws(() => extractAuthContext({}), UnauthenticatedError);
+    assert.throws(
+      () => extractAuthContext({ headers: { 'x-tenant-id': 'tenant-test', 'x-role': 'User' } }),
+      UnauthenticatedError,
+    );
   });
 
-  test('uses DEFAULT_TENANT_ID when no headers or claims are supplied', () => {
-    const mockEvent = {};
-    const auth = extractAuthContext(mockEvent);
+  test('uses DEFAULT_TENANT_ID when verified claims name no tenant', () => {
+    const auth = extractAuthContext({ requestContext: { authorizer: { jwt: { claims: { sub: 'user-1' } } } } });
     assert.equal(auth.tenantId, DEFAULT_TENANT_ID);
-    assert.equal(auth.userId, 'dev-user');
-    assert.deepEqual(auth.roles, ['Admin', 'User', 'Service']);
+    assert.deepEqual(auth.roles, ['User']);
   });
 });
 

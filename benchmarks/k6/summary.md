@@ -13,7 +13,7 @@
 ```bash
 # Prerequisites: k6 installed (https://k6.io/docs/getting-started/installation/)
 export TARGET_URL="https://<your-api-gateway-id>.execute-api.ap-south-1.amazonaws.com"
-k6 run --env TARGET_URL=$TARGET_URL benchmarks/k6/load-test.js
+k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN benchmarks/k6/load-test.js
 ```
 
 ---

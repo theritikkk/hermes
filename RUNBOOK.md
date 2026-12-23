@@ -505,9 +505,10 @@ If the read model is corrupted or out of sync, replay by re-processing events fr
 ### First 5 minutes checklist (any incident)
 
 ```bash
-# 1. Is the API responding?
+# 1. Is the API responding? (AUTH_TOKEN: see "Getting a token" in DEVELOPMENT.md)
 curl -s -o /dev/null -w "%{http_code}" \
   -X POST $API_URL/assets \
+  -H "Authorization: Bearer $AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"s3Key":"healthcheck","workflowName":"document-pipeline-v1"}'
 

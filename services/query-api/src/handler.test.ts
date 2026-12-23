@@ -12,11 +12,15 @@ process.env.TENANT_READ_MODEL_TABLE = 'tenant-table';
 
 import { handler } from './handler';
 
+type Caller = { role: string; tenantId: string };
+
+/** Builds an event as API Gateway sends it. A null caller means nobody has logged in. */
 function createEvent(
   method: string,
   path: string,
   pathParameters?: Record<string, string>,
-  headers: Record<string, string> = { 'x-role': 'Admin', 'x-tenant-id': 'tenant-test' }
+  caller: Caller | null = { role: 'Admin', tenantId: 'tenant-test' },
+  headers: Record<string, string> = {}
 ): APIGatewayProxyEventV2 {
   return {
     version: '2.0',
@@ -42,6 +46,15 @@ function createEvent(
       stage: '$default',
       time: '12/Mar/2020:19:03:58 +0000',
       timeEpoch: 1583348638390,
+      ...(caller && {
+        authorizer: {
+          jwt: {
+            // The HTTP API passes the groups array as one string, "[Admin]".
+            claims: { sub: 'user-1', 'custom:tenantId': caller.tenantId, 'cognito:groups': `[${caller.role}]` },
+            scopes: [],
+          },
+        },
+      }),
     },
     isBase64Encoded: false,
   };
@@ -154,7 +167,7 @@ describe('Query API Handler', () => {
         'GET',
         '/tenants/tenant-test/audit',
         { tenantId: 'tenant-test' },
-        { 'x-role': 'Admin', 'x-tenant-id': 'tenant-test' }
+        { role: 'Admin', tenantId: 'tenant-test' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 200);
@@ -167,7 +180,7 @@ describe('Query API Handler', () => {
         'GET',
         '/tenants/tenant-test/audit',
         { tenantId: 'tenant-test' },
-        { 'x-role': 'User', 'x-tenant-id': 'tenant-test' }
+        { role: 'User', tenantId: 'tenant-test' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 403);
@@ -202,13 +215,36 @@ describe('Query API Handler', () => {
     });
   });
 
+  describe('Requests without a verified login', () => {
+    test('are refused with 401 on every route and read nothing', async () => {
+      const send = mock.method(DynamoDBDocumentClient.prototype, 'send', async () => ({ Items: [] }));
+      const headers = { 'x-role': 'Admin', 'x-tenant-id': 'tenant-test' };
+      const routes: [string, Record<string, string>][] = [
+        ['/executions/exec-1', { executionId: 'exec-1' }],
+        ['/assets/asset-1', { assetId: 'asset-1' }],
+        ['/workflows/wf-1', { workflowName: 'wf-1' }],
+        ['/tenants/tenant-test', { tenantId: 'tenant-test' }],
+        ['/tenants/tenant-test/metrics', { tenantId: 'tenant-test' }],
+        ['/tenants/tenant-test/audit', { tenantId: 'tenant-test' }],
+      ];
+
+      for (const [path, params] of routes) {
+        for (const sent of [{}, headers]) {
+          const result = (await handler(createEvent('GET', path, params, null, sent))) as { statusCode: number };
+          assert.equal(result.statusCode, 401, path);
+        }
+      }
+      assert.equal(send.mock.callCount(), 0);
+    });
+  });
+
   describe('Auth & Tenant Isolation', () => {
     test('returns 403 when non-admin requests cross-tenant data', async () => {
       const event = createEvent(
         'GET',
         '/executions/exec-1',
         { executionId: 'exec-1', tenantId: 'tenant-other' },
-        { 'x-role': 'User', 'x-tenant-id': 'tenant-caller' }
+        { role: 'User', tenantId: 'tenant-caller' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 403);
@@ -225,7 +261,7 @@ describe('Query API Handler', () => {
         'GET',
         '/executions/exec-1',
         { executionId: 'exec-1', tenantId: 'tenant-other' },
-        { 'x-role': 'Admin', 'x-tenant-id': 'tenant-caller' }
+        { role: 'Admin', tenantId: 'tenant-caller' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
       assert.equal(result.statusCode, 200);

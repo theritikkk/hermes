@@ -21,7 +21,7 @@ sequenceDiagram
     participant ReadModel as DynamoDB Read Model
     participant QueryAPI as Query API Lambda
 
-    Client->>GW: POST /assets (x-tenant-id, JWT bearer)
+    Client->>GW: POST /assets (JWT bearer)
     GW->>CmdAPI: Route request with claims
     Note over CmdAPI: Extract AuthContext & Enforce RBAC/Tenant Isolation
     CmdAPI->>EventStore: TransactWrite (AssetRegistered + WorkflowExecutionStarted)
@@ -86,13 +86,41 @@ aws dynamodb query \
   --expression-attribute-values '{":pk":{"S":"AGG#WorkflowExecution#<executionId>"}}'
 ```
 
+### Getting a token
+Every API route needs a Cognito ID token. The API reads the tenant and the role from it and from nowhere else.
+
+```bash
+cd infra/environments/dev
+POOL_ID=$(terraform output -raw cognito_user_pool_id)
+CLIENT_ID=$(terraform output -raw cognito_client_id)
+read -rs DEV_PASSWORD   # at least 12 characters: upper and lower case, a number and a symbol
+
+# Once: create a user in the tenant "tenant-alpha" with the User role
+aws cognito-idp admin-create-user --user-pool-id "$POOL_ID" --username dev-tester \
+  --user-attributes Name=custom:tenantId,Value=tenant-alpha --message-action SUPPRESS
+aws cognito-idp admin-set-user-password --user-pool-id "$POOL_ID" --username dev-tester \
+  --password "$DEV_PASSWORD" --permanent
+aws cognito-idp admin-add-user-to-group --user-pool-id "$POOL_ID" --username dev-tester \
+  --group-name User
+
+# Every hour: the token is valid for one hour
+export AUTH_TOKEN=$(aws cognito-idp initiate-auth --client-id "$CLIENT_ID" \
+  --auth-flow USER_PASSWORD_AUTH \
+  --auth-parameters "USERNAME=dev-tester,PASSWORD=$DEV_PASSWORD" \
+  --query AuthenticationResult.IdToken --output text)
+```
+
+Use the ID token, not the access token: only the ID token carries `custom:tenantId`.
+
 ### Manually Testing Security Boundaries
 ```bash
-# Tenant Isolation Violation Test
+# No login: expected output HTTP 401
+curl -i "https://<api-id>.execute-api.ap-south-1.amazonaws.com/executions/any"
+
+# Tenant Isolation Violation Test, with a token for tenant-alpha
 curl -i -X POST "https://<api-id>.execute-api.ap-south-1.amazonaws.com/assets" \
   -H "Content-Type: application/json" \
-  -H "x-tenant-id: tenant-alpha" \
-  -H "x-role: User" \
+  -H "Authorization: Bearer $AUTH_TOKEN" \
   -d '{"s3Key":"test.pdf","tenantId":"tenant-beta"}'
 ```
 Expected output: `HTTP 403 Forbidden` (`TenantIsolationError`).

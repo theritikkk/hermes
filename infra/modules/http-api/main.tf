@@ -9,7 +9,7 @@ variable "routes" {
 
 variable "enable_jwt_authorizer" {
   type        = bool
-  default     = false
+  default     = true
   description = "Whether to attach a Cognito JWT Authorizer to the HTTP API routes"
 }
 

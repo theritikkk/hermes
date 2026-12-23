@@ -25,8 +25,8 @@ variable "image_tag" {
 }
 variable "enable_jwt_authorizer" {
   type        = bool
-  default     = false
-  description = "Whether to attach Cognito JWT authorizer to API Gateway routes"
+  default     = true
+  description = "Whether API Gateway checks a Cognito login on every route. When false, the Lambdas refuse every request with 401."
 }
 
 locals {
@@ -800,10 +800,8 @@ module "query_api_lambda" {
 }
 
 # Phase 1 Core: HTTP API Gateway 
-# No JWT authorizer wired yet (module.cognito exists but auth is deferred
-# per Section B  routes are open for today's smoke test). Wiring the
-# Cognito authorizer onto these routes is the very next thing to do before
-# this goes anywhere near real traffic.
+# Every route needs a Cognito ID token (see "Getting a token" in DEVELOPMENT.md).
+# command-api and query-api trust only the claims this authorizer has verified.
 module "http_api" {
   source                = "../../modules/http-api"
   name                  = "${local.prefix}-api"

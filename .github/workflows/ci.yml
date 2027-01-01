@@ -2,9 +2,9 @@ name: Hermes Platform CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [release/v1.0.0]
   pull_request:
-    branches: [main, dev]
+    branches: [release/v1.0.0]
 
 jobs:
   build-and-test:

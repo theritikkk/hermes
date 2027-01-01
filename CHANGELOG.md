@@ -43,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OpenSearch and AWS WAF are off by default (`enable_opensearch`, `enable_waf`), because both have a fixed monthly price.
 - Metrics have no tenant labels any more. Every label combination was billed as a metric, and the dashboard showed none of them.
 - The Lambda functions and CI use Node.js 22. AWS no longer supports Node.js 20.
-- `deploy-dev.yml` is started by hand. A merge to `main` no longer deploys.
+- `deploy-dev.yml` is started by hand. A merge no longer deploys. The tests run on every push to `release/v1.0.0`, the default branch.
 - CI also runs the integration, Java and Python tests and loads every bundle.
 - The SDK and the CLI call the endpoints that exist. The configuration is now `apiUrl` and `idToken`.
 

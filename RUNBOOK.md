@@ -97,7 +97,7 @@ AWS_REGION=ap-south-1 ./scripts/deploy-lambdas.sh dev
 
 Until this has run, every function answers with an error that names the script. `opensearch-projection` is reported as missing when OpenSearch is off.
 
-The same can be started by hand on GitHub: Actions → "Deploy — Dev" → Run workflow. It needs the secret `AWS_DEPLOY_ROLE_DEV`. A merge to `main` does **not** deploy.
+The same can be started by hand on GitHub: Actions → "Deploy — Dev" → Run workflow. It needs the secret `AWS_DEPLOY_ROLE_DEV`. A push or merge does **not** deploy.
 
 ### Step 5: Create your account
 

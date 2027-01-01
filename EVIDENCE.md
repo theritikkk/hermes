@@ -19,7 +19,7 @@ This page lists what has been tested, what has been seen on AWS, and where the r
 | Lambda bundles | 16 of 16 build and load | `./scripts/bundle-lambdas.sh` |
 | Component check | 53 of 53 pass | `node --import tsx scripts/system-component-verifier.ts` |
 
-The same tests run on GitHub for every pull request ([`ci.yml`](.github/workflows/ci.yml), [`app-ci.yml`](.github/workflows/app-ci.yml)). `npm run test:coverage` prints the coverage. No minimum is enforced.
+The same tests run on GitHub for every push to `release/v1.0.0` and every pull request ([`ci.yml`](.github/workflows/ci.yml), [`app-ci.yml`](.github/workflows/app-ci.yml)). `npm run test:coverage` prints the coverage. No minimum is enforced.
 
 ---
 

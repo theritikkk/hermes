@@ -507,7 +507,7 @@ Then `dlq-handler` is failing, and the alarm `hermes-dev-dlq-outbox-depth` fires
 | **AWS WAF** (off by default, `enable_waf`) | Web ACL `hermes-dev-web-waf` on CloudFront | Rate limit per IP, AWS managed rules |
 | **S3 Buckets** | Public Access Block & Lifecycle Configuration | Block all public access; non-current versions transition to `STANDARD_IA` at 30 days, `GLACIER` at 90 days, expire at 180 days |
 | **KMS Customer Keys** | Automatic CMK Key Rotation | `enable_key_rotation = true` enabled on KMS Customer Managed Key |
-| **Tenant Isolation** | Strict Application-Level Enforcer | The tenant comes from the token; other tenants' data is a 403 or 404 (`TenantIsolationError`) |
+| **Tenant Isolation** | Strict Application-Level Enforcer | The tenant comes from the token; another tenant's execution gets the same 404 as an unknown one, anything else a 403 (`TenantIsolationError`) |
 | **Role-Based Access** | Cognito User Pool Groups (`Admin`, `User`, `Service`) | Role checks in every handler (`RBACError`) |
 
 ### Disaster Recovery
@@ -519,7 +519,7 @@ Hermes runs in one region.
 | **RPO** (data that may be lost) | 5 minutes | DynamoDB point-in-time recovery restores to any second up to about 5 minutes ago. S3 buckets are versioned |
 | **RTO** (time until it works again) | 4 hours | Restore the table, point Terraform at it, replay the EventBridge archive |
 
-Neither has been practised yet. `infra/modules/multi-region-dr` is a building block for a second region and is not used by any environment.
+The first half was practised on 31 December 2026: a copy of the event store was ready after 4 minutes and equal to the original ([`EVIDENCE.md`](EVIDENCE.md)). Switching the platform to a restored table has not been tried. `infra/modules/multi-region-dr` is a building block for a second region and is not used by any environment.
 
 ### DynamoDB Point-in-Time Recovery (PITR)
 
@@ -533,7 +533,11 @@ aws dynamodb restore-table-to-point-in-time \
   --region ap-south-1
 ```
 
-After restore: update `EVENT_STORE_TABLE` env var on affected Lambdas, or swap the table via a Terraform variable.
+The copy has the items, keys, indexes and encryption of the original. Its stream, point-in-time recovery and TTL are **off**, so after a restore:
+
+1. Turn all three on (stream with new and old images, as in `infra/modules/dynamodb-table`).
+2. Point the outbox Pipe and `snapshot-trigger` at the new stream. Without this, no event leaves the table.
+3. Set the new name as `EVENT_STORE_TABLE` on the functions, or swap the table in Terraform.
 
 > The read models can be rebuilt from events, so only the event store has to be restored.
 

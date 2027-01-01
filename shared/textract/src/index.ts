@@ -25,7 +25,7 @@ export async function readingFile<T>(call: () => Promise<T>): Promise<T> {
     }
     // The free plan of AWS does not include Textract.
     if (name === 'SubscriptionRequiredException') {
-      throw new NonRetryableError('Reading PDFs and photos is not enabled in this AWS account');
+      throw new NonRetryableError('Reading photos and scanned PDFs is not enabled in this AWS account');
     }
     throw err;
   }

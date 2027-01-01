@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const ATTEMPTS = 8;
-const MAX_WAIT_MS = 500;
+const ATTEMPTS = 14;
+const MAX_WAIT_MS = 1000;
 
 /**
  * Runs a DynamoDB write again if it met another write to the same item.
@@ -12,7 +12,8 @@ const MAX_WAIT_MS = 500;
  * the retry of Lambda, a minute later.
  *
  * A refused write has changed nothing, so it is safe to repeat. Gives up after
- * about a second, and Lambda's retry takes over.
+ * about five seconds, and Lambda's retry takes over. With 50 documents at once, 8
+ * attempts within a second were not always enough for the row of their tenant.
  */
 export async function retryOnConflict<T>(write: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {

@@ -93,7 +93,7 @@ describe('document pipeline', { skip: !MOTO_URL }, () => {
 
     assert.equal((await review('shop', id, { decision: 'approved', fields: [] })).status, 400);
     assert.equal((await review('shop', id, { decision: 'approved', fields: [{ name: 'x', value: 'y' }] })).status, 400);
-    assert.equal((await review('other', id, { decision: 'approved' })).status, 403);
+    assert.equal((await review('other', id, { decision: 'approved' })).status, 404);
 
     const fields = output.fields.map((f: any) => (f.name === 'total' ? { ...f, value: '1,062.00' } : f));
     assert.equal((await review('shop', id, { decision: 'approved', fields })).status, 202);
@@ -223,7 +223,7 @@ describe('document pipeline', { skip: !MOTO_URL }, () => {
     assert.equal(second.output.classification, 'invoice');
     const { body: text } = await call('GET', `/executions/${body.executionId}/text`, 'acme');
     assert.equal(text.text, 'Invoice number 7. Amount due 10.');
-    assert.equal((await call('POST', `/executions/${first}/replay`, 'other', {})).status, 403);
+    assert.equal((await call('POST', `/executions/${first}/replay`, 'other', {})).status, 404);
   });
 
   test('an operator can list, send again and discard dead letters', async () => {

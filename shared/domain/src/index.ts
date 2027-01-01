@@ -406,6 +406,9 @@ export class TenantIsolationError extends Error {
   }
 }
 
+/** An id that belongs to another tenant. Callers get the same answer as for an unknown id. */
+export class ForeignExecutionError extends TenantIsolationError {}
+
 export class RBACError extends Error {
   constructor(message: string) {
     super(message);

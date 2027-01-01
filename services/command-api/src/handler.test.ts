@@ -246,6 +246,28 @@ describe('Command API Handler', () => {
       assert.match(body.error, /TenantIsolationError/);
     });
 
+    test('an execution of another tenant gets the same answer as an unknown one', async () => {
+      const headers = { 'x-role': 'User', 'x-tenant-id': 'tenant-caller' };
+      const requests: [string, unknown][] = [
+        ['review', { decision: 'rejected' }], ['replay', { reason: 'again' }], ['deliveries', {}],
+      ];
+      const answers = async () => {
+        const results = [];
+        for (const [operation, body] of requests) {
+          const { statusCode, body: answer } = (await handler(
+            createEvent('POST', `/executions/e-1/${operation}`, body, headers),
+          )) as { statusCode: number; body?: string };
+          results.push([statusCode, JSON.parse(answer!).error]);
+        }
+        return results;
+      };
+      const unknown = await answers();
+      mock.method(DynamoEventStore.prototype, 'loadAggregate', async (_t: any, _id: any, initial: any) =>
+        ({ ...initial, tenantId: 'tenant-other', version: 6, status: 'COMPLETED' }));
+      assert.deepEqual(await answers(), unknown);
+      assert.deepEqual(unknown, requests.map(() => [404, 'execution not found']));
+    });
+
     test('admin requesting different tenant is allowed', async () => {
       const event = createEvent(
         'POST',

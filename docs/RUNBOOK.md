@@ -12,7 +12,7 @@ They are defined in `infra/modules/cloudwatch-alarms` and mail the address in `a
 |---|---|---|
 | `dlq-outbox-messages` | A message ran out of retries and was filed | A |
 | `dlq-outbox-depth` | Messages stay in the dead-letter queue, so `dlq-handler` itself is failing | A |
-| `outbox-backlog` | The oldest message in the outbox queue is older than 5 minutes | B |
+| `outbox-backlog` | The oldest message in the outbox queue is older than 5 minutes, for 5 minutes in a row | B |
 | `eventbridge-failed-invocations` | EventBridge could not reach a target | B |
 | `sfn-executions-failed` | More than 5 workflows failed within 5 minutes | C |
 | `lambda-errors` | A function ended with an error | C |

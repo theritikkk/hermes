@@ -65,12 +65,28 @@ describe('execution-projection error handling', () => {
 
   for (const code of ['TransactionConflict', 'ThrottlingError']) {
     test(`${code} is thrown, so that the event is delivered again`, async () => {
+      mock.method(Math, 'random', () => 0); // no waiting between the attempts
       send.mock.mockImplementation(async () => {
         throw cancelled('None', code);
       });
       await assert.rejects(handler(event, {} as any), /cancelled/);
     });
   }
+
+  test('a counter that stays busy does not hold back the document', async () => {
+    mock.method(Math, 'random', () => 0); // no waiting between the attempts
+    const written: string[] = [];
+    send.mock.mockImplementation(async (command: any) => {
+      const items = command.input.TransactItems ?? [command.input];
+      const tables = items.map((item: any) => (item.Put ?? item.Update ?? item).TableName);
+      if (tables.includes('TENANT-table')) throw cancelled('None', 'TransactionConflict');
+      written.push(...tables);
+      return {};
+    });
+    // The document is up to date at once, and the event is delivered again for the counter.
+    await assert.rejects(handler(event, {} as any), /cancelled/);
+    assert.ok(written.includes('EXECUTION-table'));
+  });
 
   test('any other error is thrown', async () => {
     send.mock.mockImplementation(async () => {

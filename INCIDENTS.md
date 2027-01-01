@@ -33,7 +33,7 @@ During integration testing, event publishing lag between DynamoDB event store wr
 ### Resolution & Prevention
 1. `outbox-publisher` takes up to 10 messages per batch (`sqs_batch_size` in `infra/environments/dev/main.tf`) and publishes them in one call.
 2. It reports failed messages one by one (`ReportBatchItemFailures`), so one bad message no longer repeats the whole batch.
-3. The alarm `hermes-dev-outbox-backlog` fires when the oldest message is older than 5 minutes.
+3. The alarm `hermes-dev-outbox-backlog` fires when the oldest message is older than 5 minutes for 5 minutes in a row.
 4. `outbox-republisher` publishes events that are still `PENDING` after 5 minutes.
 
 ---
@@ -102,9 +102,10 @@ On 23 December 2026 the first document on AWS was processed in 5 seconds, but `G
 - **Why the tests missed it**: DynamoDB Local never reports these conflicts.
 
 ### Resolution & Prevention
-1. `execution-projection` and `usage-projection` repeat a refused write at once, up to 8 times within about a second (`retryOnConflict` in `shared/event-store/src/conflict.ts`). Lambda's own retry is still there after that.
+1. `execution-projection` and `usage-projection` repeat a refused write at once, up to 14 times within about five seconds (`retryOnConflict` in `shared/event-store/src/conflict.ts`). Lambda's own retry is still there after that.
 2. Unit tests make up the conflict. The smoke test passed on AWS on the same day, but no two updates met in that run.
 3. On 27 December 2026, three documents were sent to AWS at the same moment. Two updates met and were repeated at once. Every status was right within a second.
+4. On 31 December 2026, 50 documents were sent at the same moment. One of 420 events gave up after the 8 attempts of that version, and Lambda's retry handled it 59 seconds later. By the code, one document was missing from the list for that minute, because its start event had not been applied. Its result was right and nothing was lost. After that, the limit was raised to 14 attempts, and the document is now updated even while the counter is busy. The same test then ran without an error, and every document was in the list within 3 seconds.
 
 ---
 

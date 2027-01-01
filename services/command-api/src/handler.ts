@@ -6,6 +6,7 @@ import {
   extractAuthContext,
   enforceTenantIsolation,
   enforceRBAC,
+  ForeignExecutionError,
   TenantIsolationError,
   RBACError,
   UnauthenticatedError,
@@ -269,6 +270,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (err instanceof ConcurrencyError) {
       log.warn('command lost a write race', { error: err.message });
       return json(409, { error: 'the resource was modified at the same time, please retry' });
+    }
+
+    if (err instanceof ForeignExecutionError) {
+      log.warn('execution of another tenant requested');
+      return json(404, { error: err.message });
     }
 
     if (err instanceof TenantIsolationError || err instanceof RBACError) {

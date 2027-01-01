@@ -69,7 +69,7 @@ npm run local
 
 ### 2. Run the tests
 ```bash
-npm test                                              # 371 unit, property and contract tests
+npm test                                              # 373 unit, property and contract tests
 docker compose -f docker-compose.test.yml up -d
 npm run test:integration                              # 27 tests against DynamoDB Local and moto
 ```

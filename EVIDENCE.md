@@ -2,7 +2,7 @@
 
 This page lists what has been tested, what has been seen on AWS, and where the records are.
 
-> **The AWS screenshots and the load test are from August 2026** and show an older version (up to commit `f486f06`). The automatic tests below were run on the current version on 23 December 2026. The current version has been running on AWS since 23 December 2026, without the web pages so far.
+> **The AWS screenshots and the load test are from August 2026** and show an older version (up to commit `f486f06`). The TypeScript tests below were run on the current version on 31 December 2026, Java and Python on 23 December (unchanged since). The current version has been running on AWS since 23 December 2026, with the web pages since 27 December.
 
 ---
 
@@ -10,13 +10,13 @@ This page lists what has been tested, what has been seen on AWS, and where the r
 
 | Check | Result | How to repeat it |
 |---|---|---|
-| TypeScript unit tests | 371 of 371 pass, on Node.js 22 | `npm run build && npm test` |
+| TypeScript unit tests | 373 of 373 pass, on Node.js 22 | `npm run build && npm test` |
 | TypeScript integration tests (DynamoDB Local and moto) | 27 of 27 pass | `docker compose -f docker-compose.test.yml up -d && npm run test:integration` |
 | Java `admin-service` | 19 of 19 pass, on Java 25 | `cd services/admin-service && mvn test` |
 | Java `replay-service` | 23 of 23 pass, on Java 25 | `cd services/replay-service && mvn test` |
 | Python `ai-workers` | 9 of 9 pass | `cd services/ai-workers && PYTHONPATH=. pytest` |
 | Terraform `dev` and `staging` with their 17 modules | valid and formatted | `./scripts/terraform-validate.sh` |
-| Lambda bundles | 15 of 15 build and load | `./scripts/bundle-lambdas.sh` |
+| Lambda bundles | 16 of 16 build and load | `./scripts/bundle-lambdas.sh` |
 | Component check | 53 of 53 pass | `node --import tsx scripts/system-component-verifier.ts` |
 
 The same tests run on GitHub for every pull request ([`ci.yml`](.github/workflows/ci.yml), [`app-ci.yml`](.github/workflows/app-ci.yml)). `npm run test:coverage` prints the coverage. No minimum is enforced.
@@ -64,6 +64,39 @@ These runs were made before the invoice review was added.
 The rules read 8 of 8 real PDFs right (four companies), compared field by field with the documents. They were adjusted for these same files, so this is not an accuracy rate.
 
 Not seen yet: larger PDFs, a real Google Sheet, and invoices that the rules were not adjusted for. A crash on the way there is [INC-2026-06](INCIDENTS.md).
+
+### Load, Failures and Recovery on AWS (31 December 2026)
+
+All with made-up documents in a test workspace, half text and half PDF, each from its own made-up user, because of the limit of 20 uploads per user and day. The functions were called directly with the upload to S3 in between, so API Gateway and real logins were not part of the load.
+
+| At the same moment | 20 documents | 50 documents |
+|---|---|---|
+| `COMPLETED`, with the right number and total | 20 | 50 |
+| From registering to `COMPLETED` in the API, median and slowest | 8.0 s, 11.4 s | 3.5 s, 7.7 s |
+| `POST /assets`, median and slowest | 172 ms, 539 ms | 336 ms, 1,228 ms |
+| Events published and counted once | 120 of 120 | 300 of 300 |
+| Lambda functions at once, throttled | 40, none | 110, none |
+| Updates that met in one row | 40 | 635 |
+| Lambda errors | 0 | 1: an update gave up and was repeated 59 seconds later ([INC-2026-05](INCIDENTS.md)) |
+
+The first round was slower, probably because the functions had to start.
+
+The 50 documents were repeated on the same day with the fixes for this: again 50 of 50 right, now without Lambda errors. All were in the list after 2.7 seconds and `COMPLETED` after 7.6 seconds at the latest (median 6.5). 283 updates met in one row, and 300 of 300 events were counted once.
+
+| What | Seen |
+|---|---|
+| Damaged, cut off, password-protected, 21 pages, text named `.pdf` | `FAILED` within about 2 seconds, each with its reason |
+| 20 pages, and a file of 9.7 MB | `COMPLETED` after 3.3 and 4.4 seconds |
+| A file of 10.1 MB, and an empty file | Refused by S3 during the upload |
+| A PDF with only a picture | `FAILED` after 2.3 seconds, because Textract is not available in this account |
+| "Try again" on a damaged and on a scanned file | A new, linked execution that ends with the same reason. No endless retries |
+| Another workspace | Empty list, 404 or 403 for everything of the first one. Identity headers are ignored |
+| 16 HTTP requests without a valid token (none, forged, `alg: none`) | 16 times 401 |
+| Restore of the event store to a point in time | Ready after 4 minutes 18 seconds. 202 of 202 items equal. The copy was deleted afterwards |
+| A message that nothing can process | Tried 5 times within 15 minutes, then listed in `GET /dlq`. The alarm went off about 2 minutes later. Sending it again brought it back after another 15 minutes, and discarding it needs a reason |
+| Alarm mails | 10 sent and delivered, by the count of AWS. 6 came from `outbox-backlog`, which went on and off for one message. `lambda-errors` and `sfn-executions-failed` also went off, both because of these tests. All 8 alarms were OK again afterwards. `outbox-backlog` waits longer since then, which has not been tried with another such message |
+
+Not seen: a rollback, because no ordinary file fails after a step that has something to undo. It is covered by the unit and integration tests. A run with two real logins is also open.
 
 ---
 

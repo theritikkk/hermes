@@ -62,5 +62,5 @@ A senior engineering candidate must demonstrate deep awareness of the trade-offs
 
 | Aspect | Evaluation |
 |---|---|
-| **Pros** | No test framework to maintain, 371 unit tests in about 6 seconds, TypeScript through `tsx`. `fast-check` is the one addition, for property-based tests. |
+| **Pros** | No test framework to maintain, 373 unit tests in about 6 seconds, TypeScript through `tsx`. `fast-check` is the one addition, for property-based tests. |
 | **Cons** | Requires Node.js 20 or newer, fewer third-party ecosystem plugins compared to mature frameworks like Jest or Vitest. |

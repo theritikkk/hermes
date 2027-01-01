@@ -42,9 +42,10 @@ describe('retryOnConflict', () => {
     }
   });
 
-  test('gives up in the end, with the conflict as the error', async () => {
+  test('gives up in the end, with the conflict as the error', async (t) => {
+    t.mock.method(Math, 'random', () => 0); // no waiting
     const write = failing(...Array(20).fill(single));
     await assert.rejects(retryOnConflict(write), single);
-    assert.equal(write.calls, 8);
+    assert.equal(write.calls, 14);
   });
 });

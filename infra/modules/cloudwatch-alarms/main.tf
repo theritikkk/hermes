@@ -47,14 +47,15 @@ resource "aws_cloudwatch_metric_alarm" "dlq_messages" {
   tags          = var.tags
 }
 
-# Events are stored but not published
+# Events are stored but not published. The age has to stay high for 5 minutes: one
+# message that keeps failing makes it go up and down, and the alarm above reports it.
 resource "aws_cloudwatch_metric_alarm" "outbox_backlog" {
   count = var.outbox_queue_name != null ? 1 : 0
 
   alarm_name          = "${var.prefix}-outbox-backlog"
-  alarm_description   = "Events have waited in the outbox queue for over 5 minutes"
+  alarm_description   = "Events wait in the outbox queue for over 5 minutes, and it is not getting better"
   comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
+  evaluation_periods  = 5
   metric_name         = "ApproximateAgeOfOldestMessage"
   namespace           = "AWS/SQS"
   period              = 60

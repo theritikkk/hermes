@@ -38,10 +38,12 @@ export const handler = async (event: EventBridgeEvent<string, EventEnvelope>): P
   const detail = upcastEvent(event.detail);
 
   try {
-    const isNew = await recordAudit(detail);
-    // A repeat still runs the projection: the first delivery may have died halfway.
-    await project(detail);
-    log('INFO', isNew ? 'projections updated' : 'event redelivered, projections verified', detail);
+    // Side by side, so that a busy counter does not hold back the document. A repeat
+    // still runs the projection: the first delivery may have died halfway.
+    const [audit, projection] = await Promise.allSettled([recordAudit(detail), project(detail)]);
+    if (projection.status === 'rejected') throw projection.reason;
+    if (audit.status === 'rejected') throw audit.reason;
+    log('INFO', audit.value ? 'projections updated' : 'event redelivered, projections verified', detail);
   } catch (error) {
     log('ERROR', 'projection update failed', detail, {
       error: error instanceof Error ? error.message : String(error),

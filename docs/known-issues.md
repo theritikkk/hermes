@@ -12,7 +12,11 @@
 | Two deliveries of one event at the same second can add a row twice | A double row in the Google Sheet, both with the same Hermes ID | Reserve the delivery before the row is added |
 | `npm run local` uses a sample answer in place of Textract | Recognition cannot be judged locally | Test on AWS |
 | One tenant per invited group; accounts are created by an admin | No public sign-up | Add sign-up, a limit for each account and AWS WAF first |
-| Not load tested on AWS. The most so far was three documents at once | Speed under load is unknown | [`EVIDENCE.md`](../EVIDENCE.md#to-record-again-on-aws) |
+| The most documents at once on AWS so far were 50, started without API Gateway and real logins | The limit is unknown, and so is the speed of the API under load | [`EVIDENCE.md`](../EVIDENCE.md#to-record-again-on-aws) |
+| All events of a tenant update the same counter row | With much more than 50 documents at once in one workspace, some updates can come a minute late | Counters spread over several rows |
+| `POST /step-results` accepts a result for an execution that does not exist | A stray event is stored. Only the roles `Service` and `Admin` can do this | Answer 404 when the execution has no events |
+| `GET /dlq` shows no reason for a message that ran out of attempts | The cause is only in the log of the function that refused it | Look up the last error when the message is filed |
+| A file that cannot be read counts as a failed workflow | More than 5 of them within 5 minutes send an alarm mail | An alarm that leaves out refused files |
 | New AWS accounts can have a Lambda concurrency limit of 10 | HTTP 503 with a few users at once | Request 1,000 before inviting people |
 
 ## Lambda: Node.js 22 until May 2027

@@ -18,6 +18,7 @@ import {
   AssetAggregate,
   EventEnvelope,
   DEFAULT_TENANT_ID,
+  ForeignExecutionError,
   TenantIsolationError,
   applyAssetEvent,
   applyWorkflowEvent,
@@ -589,7 +590,7 @@ async function loadExecution(
     initialWorkflowExecution(command.executionId, command.tenantId),
     applyWorkflowEvent,
   );
-  assertSameTenant(execution, command.tenantId);
+  if (execution.tenantId !== command.tenantId) throw new ForeignExecutionError('execution not found');
   return execution;
 }
 

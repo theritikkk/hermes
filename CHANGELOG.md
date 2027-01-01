@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `requestedBy` in the events, for the audit trail.
 
 ### Changed
+- After 50 documents at once on AWS: updates that meet in one row are repeated for up to five seconds, an execution of another tenant gets the same 404 as an unknown one, and `outbox-backlog` waits until the delay lasts.
 - **Outbox**: all events of a command are written in one transaction and published only through the table's stream (EventBridge Pipe, SQS, `outbox-publisher`). Before, `command-api` published directly.
 - **Sign-in is required** on every route. Identity headers are ignored. The tenant comes only from the token.
 - Events are upcast to the current version whenever they are read. Commands start from snapshots.

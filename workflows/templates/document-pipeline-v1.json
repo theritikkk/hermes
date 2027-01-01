@@ -1,5 +1,5 @@
 {
-  "Comment": "Hermes document-pipeline v1  validate  ocr  classify",
+  "Comment": "Hermes document-pipeline v1: validate, ocr, classify, extract",
   "StartAt": "Validate",
   "States": {
     "Validate": {
@@ -13,6 +13,10 @@
       },
       "Retry": [
         {
+          "ErrorEquals": ["NonRetryableError"],
+          "MaxAttempts": 0
+        },
+        {
           "ErrorEquals": ["States.ALL"],
           "IntervalSeconds": 2,
           "MaxAttempts": 3,
@@ -22,7 +26,8 @@
       "Catch": [
         {
           "ErrorEquals": ["States.ALL"],
-          "Next": "WorkflowFailed"
+          "ResultPath": "$.error",
+          "Next": "CompensateSaga"
         }
       ],
       "ResultPath": "$.validateOutput",
@@ -40,6 +45,10 @@
       },
       "Retry": [
         {
+          "ErrorEquals": ["NonRetryableError"],
+          "MaxAttempts": 0
+        },
+        {
           "ErrorEquals": ["States.ALL"],
           "IntervalSeconds": 2,
           "MaxAttempts": 3,
@@ -49,7 +58,8 @@
       "Catch": [
         {
           "ErrorEquals": ["States.ALL"],
-          "Next": "WorkflowFailed"
+          "ResultPath": "$.error",
+          "Next": "CompensateSaga"
         }
       ],
       "ResultPath": "$.ocrOutput",
@@ -67,6 +77,10 @@
       },
       "Retry": [
         {
+          "ErrorEquals": ["NonRetryableError"],
+          "MaxAttempts": 0
+        },
+        {
           "ErrorEquals": ["States.ALL"],
           "IntervalSeconds": 2,
           "MaxAttempts": 3,
@@ -76,11 +90,64 @@
       "Catch": [
         {
           "ErrorEquals": ["States.ALL"],
-          "Next": "WorkflowFailed"
+          "ResultPath": "$.error",
+          "Next": "CompensateSaga"
         }
       ],
       "ResultPath": "$.classifyOutput",
+      "Next": "Extract"
+    },
+    "Extract": {
+      "Type": "Task",
+      "Resource": "${extract_worker_arn}",
+      "Parameters": {
+        "executionId.$": "$.executionId",
+        "tenantId.$": "$.tenantId",
+        "stepName": "extract",
+        "s3Key.$": "$.s3Key",
+        "priorOutput.$": "$.classifyOutput",
+        "document.$": "$.validateOutput"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["NonRetryableError"],
+          "MaxAttempts": 0
+        },
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "CompensateSaga"
+        }
+      ],
+      "ResultPath": "$.extractOutput",
       "Next": "WorkflowSucceeded"
+    },
+    "CompensateSaga": {
+      "Type": "Task",
+      "Resource": "${saga_compensator_arn}",
+      "Parameters": {
+        "executionId.$": "$.executionId",
+        "tenantId.$": "$.tenantId",
+        "reason.$": "$.error.Error"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 5,
+          "BackoffRate": 2
+        }
+      ],
+      "ResultPath": "$.compensation",
+      "Next": "WorkflowFailed"
     },
     "WorkflowSucceeded": {
       "Type": "Succeed"
@@ -88,7 +155,7 @@
     "WorkflowFailed": {
       "Type": "Fail",
       "Error": "WorkflowFailed",
-      "Cause": "One or more activities failed"
+      "Cause": "A step failed. Completed steps are being rolled back"
     }
   }
 }

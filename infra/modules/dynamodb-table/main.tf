@@ -58,7 +58,10 @@ resource "aws_dynamodb_table" "this" {
   }
 
   dynamic "attribute" {
-    for_each = toset(flatten([for g in var.gsi : [g.hash_key, g.range_key]]))
+    for_each = setsubtract(
+      flatten([for g in var.gsi : [g.hash_key, g.range_key]]),
+      [var.hash_key, var.range_key]
+    )
     content {
       name = attribute.value
       type = "S"

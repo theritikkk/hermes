@@ -2,6 +2,19 @@
 
 ### Principal Engineer Design Document (v2)
 
+> **This is the original design.** It explains why Hermes is built the way it is. The current state is described in [`ARCHITECTURE.md`](../ARCHITECTURE.md). These parts were built differently:
+>
+> | Design | Built |
+> |---|---|
+> | Command handlers publish events to EventBridge (§4) | They store events only. The table's stream, an EventBridge Pipe, a queue and `outbox-publisher` publish them ([ADR-016](adr/016-dynamodb-streams-outbox.md)) |
+> | Keys `EXEC#...` and `TENANT#{tenantId}#EXEC#{executionId}` (§4.2, §11) | `AGG#{aggregateId}` with the tenant as an attribute that every read checks |
+> | `StepScheduled` is recorded (§4.2, §8) | Only finished and failed steps are recorded. Step Functions knows which step is running |
+> | Replay injects `replayContext` into the state machine and skips steps with Choice states (§9) | Replay creates a new, linked execution that already contains the earlier results. The workers return a recorded result instead of doing the work again |
+> | Roles Admin, Operator, Viewer (F1) | Admin, User, Service |
+> | PostgreSQL holds tenants and definitions (§7) | Only in `admin-service`, which is not deployed. The deployed part uses DynamoDB |
+> | OpenSearch, NER, embeddings (§7) | Search is optional and off by default. NER and embeddings are reference implementations |
+> | Command API p99 below 300 ms (§3) | The target is 500 ms ([`SLO.md`](../SLO.md)) |
+
 ---
 
 ## Reviewer's note
@@ -282,66 +295,7 @@ Replay is **event-derived**, not reconstructed from CloudWatch logs.
 
 ## 14. Folder Structure
 
-```
-hermes/
- docs/
-    hermes-design.md
-    ARCHITECTURE_SUMMARY.md
-    DIAGRAMS.md
-    INDEX.md
-    RUNBOOK.md
-    INTERVIEW_CHEAT_SHEET.md
-    adr/
- services/
-    command-api/          TypeScript Lambda  command processing
-    query-api/            TypeScript Lambda  read-only query surface
-    replay-service/       Java 25 + Spring Boot  replay engine (ECS)
-    admin-service/        Java 25 + Spring Boot  registry & tenants (ECS)
-    lambda-workers/
-       outbox-publisher/     DynamoDB Streams  EventBridge
-       outbox-republisher/   Republish failed events
-       snapshot-trigger/     Aggregate snapshots
-       dlq-handler/          DLQ processing
-       webhook-dispatcher/   Webhook delivery
-    activity-workers/
-       validate-worker/
-       ocr-worker/
-       classify-worker/
-    event-projections/
-       execution-projection/
-       opensearch-projection/
-       usage-projection/
-    ai-workers/           Python  AI gateway, embed, NER
- shared/
-    domain/               event types, aggregate keys, commands
-    event-store/          DynamoDB event store client
-    command-handlers/     asset ingestion, step result handlers
-    observability/        structured JSON logger
-    event-schemas/        JSON Schema payload definitions
-    activity-runner/      generic activity runner
-    sdk/
-        typescript/       WorkflowBuilder, AslCompiler, CLI
- workflows/
-    templates/            Step Functions ASL definitions
-    activities/           activity metadata registry
- infra/
-    modules/              18 reusable Terraform modules
-    environments/
-        dev/
-        staging/
- web/
-    dashboard.html        operator dashboard & replay visualizer
- scripts/
-    deploy-lambdas.sh
-    e2e-validation.ts
-    load-benchmark-suite.ts
-    system-component-verifier.ts
- .github/workflows/
-     app-ci.yml
-     deploy-dev.yml
-     infra-ci.yml
-     security-scan.yml
-```
+See [`INDEX.md`](INDEX.md) for the current list of folders and files.
 
 ---
 
@@ -382,3 +336,4 @@ Visual workflow builder (emits ASL JSON), custom activity SDK  only when pulled 
 | [ADR-011](adr/011-removed-components.md) | Removed components and why |
 | [ADR-012](adr/012-outbox-for-reliable-publish.md) | Outbox for reliable event publish |
 | [ADR-013](adr/013-nodejs-typescript-lambda-runtime.md) | Node.js/TypeScript Lambda runtime (not Java/Spring Boot) |
+| [ADR-014](adr/014-java-spring-for-apis.md) to [ADR-023](adr/023-python-ai-workers.md) | Later decisions, see the [list](adr/README.md) |

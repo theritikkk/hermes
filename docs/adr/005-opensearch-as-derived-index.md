@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (Phase 2)
+Accepted. Optional, off by default (`enable_opensearch`)
 
 ## Context
 
@@ -10,7 +10,7 @@ Keyword and vector search over processed document text is a product requirement 
 
 ## Decision
 
-**OpenSearch** is a **CQRS read model** populated exclusively by `event-projections` on `StepCompleted` (embed/index) events. No command handler or activity writes directly to OpenSearch.
+**OpenSearch** is a **CQRS read model** populated exclusively by `event-projections` on execution events. No command handler or activity writes directly to OpenSearch.
 
 Rebuild procedure: replay relevant events from store (or re-read S3 processed outputs).
 
@@ -32,3 +32,7 @@ Rebuild procedure: replay relevant events from store (or re-read S3 processed ou
 |-------------|------------------|
 | pgvector in Postgres | Couples search load to config DB; weaker full-text at scale |
 | DynamoDB only | No native full-text / kNN for product search surface |
+
+## Update, December 2026
+
+The domain is billed by the hour, about $40 a month for the smallest useful size, so it is created only with `enable_opensearch = true`. The web page lists documents from DynamoDB and shows the text from S3, and does not need it. Vector search is not implemented.

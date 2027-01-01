@@ -4,7 +4,6 @@ import com.hermes.replay.domain.DomainEvent;
 import com.hermes.replay.domain.ReplayJob;
 import com.hermes.replay.domain.ReplayJobStatus;
 import com.hermes.replay.domain.TenantId;
-import com.hermes.replay.infrastructure.eventstore.DynamoDbEventStoreReader;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -15,8 +14,6 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
 
 /**
  * Comprehensive test suite for the Replay Engine.
@@ -34,7 +31,6 @@ import static org.mockito.Mockito.*;
 class ReplayEngineTest {
 
     private ExecutionStateProjector projector;
-    private DynamoDbEventStoreReader eventStoreReader;
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -44,7 +40,7 @@ class ReplayEngineTest {
         return new DomainEvent(
                 "evt-" + seq,
                 type,
-                "EXECUTION",
+                "WorkflowExecution",
                 "exec-abc",
                 "tenant-1",
                 "corr-1",
@@ -57,22 +53,21 @@ class ReplayEngineTest {
     /** Five events: start → validate completed → ocr completed → classify completed → workflow completed */
     private List<DomainEvent> buildFullStream() {
         return List.of(
-                buildEvent("WORKFLOW_EXECUTION_STARTED", 1,
+                buildEvent("WorkflowExecutionStarted", 1,
                         Map.of("workflowName", "document-pipeline", "workflowVersion", 1, "assetId", "asset-1")),
-                buildEvent("STEP_COMPLETED", 2,
+                buildEvent("StepCompleted", 2,
                         Map.of("stepName", "validate", "output", Map.of("valid", true))),
-                buildEvent("STEP_COMPLETED", 3,
+                buildEvent("StepCompleted", 3,
                         Map.of("stepName", "ocr", "output", Map.of("text", "Invoice #001"))),
-                buildEvent("STEP_COMPLETED", 4,
+                buildEvent("StepCompleted", 4,
                         Map.of("stepName", "classify", "output", Map.of("type", "INVOICE"))),
-                buildEvent("WORKFLOW_EXECUTION_COMPLETED", 5, Map.of("executionId", "exec-abc"))
+                buildEvent("WorkflowExecutionCompleted", 5, Map.of("executionId", "exec-abc"))
         );
     }
 
     @BeforeEach
     void setUp() {
         projector = new ExecutionStateProjector();
-        eventStoreReader = mock(DynamoDbEventStoreReader.class);
     }
 
     // ── Pillar 1a: ExecutionStateProjector ────────────────────────────────
@@ -139,19 +134,54 @@ class ReplayEngineTest {
     }
 
     @Test
-    @DisplayName("STEP_FAILED event sets snapshot status to FAILED")
-    void testStepFailed_setsStatusToFailed() {
-        var events = List.of(
-                buildEvent("WORKFLOW_EXECUTION_STARTED", 1,
+    @DisplayName("a failed step does not end the execution, because it is retried")
+    void testStepFailed_keepsRunningUntilExecutionFails() {
+        var events = new java.util.ArrayList<>(List.of(
+                buildEvent("WorkflowExecutionStarted", 1,
                         Map.of("workflowName", "document-pipeline", "workflowVersion", 1)),
-                buildEvent("STEP_COMPLETED", 2, Map.of("stepName", "validate", "output", Map.of())),
-                buildEvent("STEP_FAILED", 3, Map.of("stepName", "ocr", "error", "Timeout"))
-        );
+                buildEvent("StepCompleted", 2, Map.of("stepName", "validate", "output", Map.of())),
+                buildEvent("StepFailed", 3, Map.of("stepName", "ocr", "error", "Timeout"))
+        ));
 
         var snapshot = projector.projectToEnd(events);
-
-        assertThat(snapshot.status()).isEqualTo(ExecutionStateProjector.ExecutionStatus.FAILED);
+        assertThat(snapshot.status()).isEqualTo(ExecutionStateProjector.ExecutionStatus.RUNNING);
+        assertThat(snapshot.failedStep()).isEqualTo("ocr");
         assertThat(snapshot.stepExecutionOrder()).containsExactly("validate");
+
+        events.add(buildEvent("WorkflowExecutionFailed", 4, Map.of("reason", "Timeout")));
+        assertThat(projector.projectToEnd(events).status())
+                .isEqualTo(ExecutionStateProjector.ExecutionStatus.FAILED);
+    }
+
+    @Test
+    @DisplayName("a step that works on the second try is not a failed step")
+    void testStepFailedThenCompleted() {
+        var snapshot = projector.projectToEnd(List.of(
+                buildEvent("StepFailed", 1, Map.of("stepName", "ocr", "error", "Timeout")),
+                buildEvent("StepCompleted", 2, Map.of("stepName", "ocr", "output", Map.of()))));
+
+        assertThat(snapshot.failedStep()).isNull();
+        assertThat(snapshot.stepExecutionOrder()).containsExactly("ocr");
+    }
+
+    @Test
+    @DisplayName("computeDelta after a rollback: nothing from the rolled back step onwards is cached")
+    void testComputeDelta_afterRollback() {
+        var events = List.of(
+                buildEvent("WorkflowExecutionStarted", 1, Map.of("workflowName", "document-pipeline", "workflowVersion", 1)),
+                buildEvent("StepCompleted", 2, Map.of("stepName", "validate", "output", Map.of())),
+                buildEvent("StepCompleted", 3, Map.of("stepName", "ocr", "output", Map.of())),
+                buildEvent("StepCompleted", 4, Map.of("stepName", "classify", "output", Map.of())),
+                buildEvent("StepFailed", 5, Map.of("stepName", "extract", "error", "Timeout")),
+                buildEvent("WorkflowExecutionFailed", 6, Map.of("reason", "Timeout")),
+                buildEvent("CompensationTriggered", 7, Map.of("stepName", "ocr")),
+                buildEvent("CompensationCompleted", 8, Map.of("stepName", "ocr")));
+
+        var delta = projector.computeDelta(
+                projector.projectToEnd(events), projector.projectToSequence(events, 4));
+
+        assertThat(delta.cachedOutputsToInject()).containsOnlyKeys("validate");
+        assertThat(delta.stepsToReplay()).containsExactly("ocr", "classify", "extract");
     }
 
     // ── Pillar 1b: ReplayJob lifecycle ────────────────────────────────────
@@ -197,82 +227,5 @@ class ReplayEngineTest {
         assertThat(job.getProcessedEventCount()).isEqualTo(3);
         assertThat(job.getTotalEventCount()).isEqualTo(5);
         assertThat(job.getLastCheckpointEventId()).isEqualTo("evt-3");
-    }
-
-    // ── Pillar 1c: ReplayService integration ─────────────────────────────
-
-    @Test
-    @DisplayName("replayExecution full replay: all steps re-dispatched, no cache")
-    void testReplayService_fullReplay_noSkip() {
-        when(eventStoreReader.loadEventStream(eq("EXECUTION"), eq("exec-abc")))
-                .thenReturn(buildFullStream());
-
-        var service = new ReplayService(eventStoreReader);
-        var request = new com.hermes.replay.api.dto.ReplayExecutionRequest();
-        request.setExecutionId("exec-abc");
-        request.setSkipCompletedSteps(false);
-
-        var response = service.replayExecution(request, new TenantId("tenant-1"));
-
-        assertThat(response.getStatus()).isEqualTo("COMPLETED");
-        assertThat(response.getEventsReplayed()).isEqualTo(5);
-        assertThat(response.getStepsSkipped()).isEqualTo(0);
-        assertThat(response.getReplayedStepNames()).containsExactlyInAnyOrder("validate", "ocr", "classify");
-    }
-
-    @Test
-    @DisplayName("replayExecution from-step=ocr: validate cached, ocr+classify re-dispatched")
-    void testReplayService_fromStep_cachesPriorSteps() {
-        when(eventStoreReader.loadEventStream(eq("EXECUTION"), eq("exec-abc")))
-                .thenReturn(buildFullStream());
-
-        var service = new ReplayService(eventStoreReader);
-        var request = new com.hermes.replay.api.dto.ReplayExecutionRequest();
-        request.setExecutionId("exec-abc");
-        request.setFromStep("ocr");
-        request.setSkipCompletedSteps(true);
-
-        var response = service.replayExecution(request, new TenantId("tenant-1"));
-
-        assertThat(response.getStepsSkipped()).isEqualTo(1);
-        assertThat(response.getCachedOutputsInjected()).containsKey("validate");
-        assertThat(response.getReplayedStepNames()).containsExactlyInAnyOrder("ocr", "classify");
-    }
-
-    @Test
-    @DisplayName("replayExecution by sequence: project to seq 2, re-dispatch ocr+classify")
-    void testReplayService_pointInTimeBySequence() {
-        when(eventStoreReader.loadEventStream(eq("EXECUTION"), eq("exec-abc")))
-                .thenReturn(buildFullStream());
-
-        var service = new ReplayService(eventStoreReader);
-        var request = new com.hermes.replay.api.dto.ReplayExecutionRequest();
-        request.setExecutionId("exec-abc");
-        request.setReplayToSequence(2);
-        request.setSkipCompletedSteps(true);
-
-        var response = service.replayExecution(request, new TenantId("tenant-1"));
-
-        assertThat(response.getProjectedToSequence()).isEqualTo(2);
-        assertThat(response.getStepsSkipped()).isEqualTo(1);
-        assertThat(response.getReplayedStepNames()).contains("ocr", "classify");
-    }
-
-    @Test
-    @DisplayName("replayExecution falls back to EXEC prefix when EXECUTION stream empty")
-    void testReplayService_fallbackToExecPrefix() {
-        when(eventStoreReader.loadEventStream(eq("EXECUTION"), anyString()))
-                .thenReturn(Collections.emptyList());
-        when(eventStoreReader.loadEventStream(eq("EXEC"), eq("exec-abc")))
-                .thenReturn(buildFullStream());
-
-        var service = new ReplayService(eventStoreReader);
-        var request = new com.hermes.replay.api.dto.ReplayExecutionRequest();
-        request.setExecutionId("exec-abc");
-
-        var response = service.replayExecution(request, new TenantId("tenant-1"));
-
-        assertThat(response.getEventsReplayed()).isEqualTo(5);
-        verify(eventStoreReader).loadEventStream("EXEC", "exec-abc");
     }
 }

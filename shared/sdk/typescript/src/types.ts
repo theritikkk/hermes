@@ -157,12 +157,11 @@ export interface AmazonStatesLanguage {
 //  Execution types 
 
 export interface HermesExecutionInput {
-  readonly tenantId: string;
   readonly assetId: string;
-  readonly workflowName: string;
-  readonly workflowVersion: number;
-  readonly idempotencyKey?: string;
-  readonly metadata?: Record<string, unknown>;
+  readonly s3Key: string;
+  readonly contentType?: string | undefined;
+  readonly workflowName?: string;
+  readonly workflowVersion?: number;
 }
 
 export interface HermesExecutionStatus {
@@ -170,37 +169,51 @@ export interface HermesExecutionStatus {
   readonly tenantId: string;
   readonly workflowName: string;
   readonly workflowVersion: number;
-  readonly status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  readonly assetId: string;
+  readonly s3Key: string;
+  readonly status: 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'TIMED_OUT';
   readonly startedAt: string;
   readonly completedAt?: string;
+  /** What the last step returned: classification, fields, lineItems. */
+  readonly output?: Record<string, unknown>;
+  readonly failureReason?: string;
+  readonly failedStep?: string;
+  /** Set when this execution is a replay. */
+  readonly replayOf?: string;
   readonly steps: Record<string, HermesStepStatus>;
 }
 
 export interface HermesStepStatus {
-  readonly stepName: string;
-  readonly status: 'pending' | 'running' | 'completed' | 'failed';
+  readonly status: 'completed' | 'failed' | 'retry_scheduled';
   readonly output?: Record<string, unknown>;
   readonly error?: string;
+  readonly retryable?: boolean;
+  /** The execution whose result was taken over instead of running the step. */
+  readonly reusedFrom?: string;
   readonly completedAt?: string;
 }
 
 export interface ReplayRequest {
   readonly executionId: string;
-  readonly fromStep?: string;
-  readonly replayToSequence?: number;
-  readonly replayToTimestamp?: string;
-  readonly skipCompletedSteps?: boolean;
-  readonly reason: string;
+  /** Defaults to the step that failed, or to the first step. */
+  readonly fromStep?: string | undefined;
+  readonly reason?: string | undefined;
 }
 
-export interface ReplayResponse {
-  readonly replayJobId: string;
-  readonly executionId: string;
-  readonly status: string;
-  readonly eventsReplayed: number;
-  readonly stepsSkipped: number;
-  readonly replayedStepNames: string[];
-  readonly cachedOutputsInjected: Record<string, unknown>;
-  readonly projectedToSequence: number;
-  readonly message: string;
+export interface DeadLetter {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly eventId?: string;
+  readonly eventType?: string;
+  readonly failureReason: string | null;
+  readonly receiveCount: number;
+  readonly isPoisonMessage: boolean;
+  readonly canRedrive: boolean;
+  readonly arrivedAt: string;
+  readonly body: unknown;
+}
+
+export interface DeadLetterList {
+  readonly messages: DeadLetter[];
+  readonly hasMore: boolean;
 }

@@ -5,13 +5,19 @@
   "main": "dist/handler.js",
   "scripts": {
     "build": "tsc",
-    "test": "node --import tsx --test src/**/*.test.ts"
+    "test": "node --import tsx --test src/*.test.ts"
   },
   "dependencies": {
     "@hermes/domain": "*",
     "@hermes/event-store": "*",
     "@hermes/command-handlers": "*",
-    "@hermes/observability": "*"
+    "@hermes/observability": "*",
+    "@aws-sdk/client-dynamodb": "^3.637.0",
+    "@aws-sdk/lib-dynamodb": "^3.637.0",
+    "@aws-sdk/client-eventbridge": "^3.637.0",
+    "@aws-sdk/client-s3": "^3.637.0",
+    "@aws-sdk/client-sqs": "^3.637.0",
+    "@aws-sdk/s3-presigned-post": "^3.637.0"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",

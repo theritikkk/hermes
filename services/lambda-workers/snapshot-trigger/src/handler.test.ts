@@ -2,6 +2,7 @@ import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { DynamoEventStore } from '@hermes/event-store';
+import { SNAPSHOT_SCHEMA_VERSION } from '@hermes/domain';
 import { handler } from './handler.js';
 import type { DynamoDBStreamEvent } from 'aws-lambda';
 import { marshall } from '@aws-sdk/util-dynamodb';
@@ -91,8 +92,8 @@ describe('snapshot-trigger handler', () => {
     await handler(createEvent('INSERT', { 
       itemType: 'EVENT', 
       sequence: 50,
-      PK: 'ORG#1',
-      aggregateType: 'Org',
+      PK: 'AGG#WorkflowExecution#1',
+      aggregateType: 'WorkflowExecution',
       aggregateId: '1'
     }));
     
@@ -103,15 +104,17 @@ describe('snapshot-trigger handler', () => {
   test('loads stream and replays aggregate correctly', async () => {
     const sendMock = mock.method(DynamoDBDocumentClient.prototype, 'send', async () => ({}));
     const loadStreamMock = mock.method(DynamoEventStore.prototype, 'loadStream', async () => [
-      { sequence: 1, payload: { status: 'created' } },
-      { sequence: 2, payload: { status: 'active', name: 'Test' } },
+      { sequence: 1, eventType: 'WorkflowExecutionStarted', payload: { workflowName: 'wf' } },
+      { sequence: 50, eventType: 'StepCompleted', payload: { stepName: 'ocr', output: { a: 1 } } },
+      // Appended after the event that triggered this snapshot.
+      { sequence: 51, eventType: 'WorkflowExecutionCompleted', payload: {} },
     ]);
     
     await handler(createEvent('INSERT', { 
       itemType: 'EVENT', 
       sequence: 50,
-      PK: 'ORG#1',
-      aggregateType: 'Org',
+      PK: 'AGG#WorkflowExecution#1',
+      aggregateType: 'WorkflowExecution',
       aggregateId: '1'
     }));
     
@@ -119,7 +122,11 @@ describe('snapshot-trigger handler', () => {
     assert.equal(sendMock.mock.callCount(), 1);
     
     const putCommand = sendMock.mock.calls[0].arguments[0] as any;
-    assert.deepEqual(putCommand.input.Item.aggregateState, { status: 'active', name: 'Test' });
+    const state = JSON.parse(putCommand.input.Item.stateJson);
+    assert.equal(state.version, 50);
+    assert.equal(state.status, 'RUNNING');
+    assert.equal(state.workflowName, 'wf');
+    assert.deepEqual(state.steps.ocr.output, { a: 1 });
   });
 
   test('writes SNAP# item to DynamoDB', async () => {
@@ -129,20 +136,20 @@ describe('snapshot-trigger handler', () => {
     await handler(createEvent('INSERT', { 
       itemType: 'EVENT', 
       sequence: 100,
-      PK: 'ORG#2',
-      aggregateType: 'Org',
+      PK: 'AGG#WorkflowExecution#2',
+      aggregateType: 'WorkflowExecution',
       aggregateId: '2'
     }));
     
     assert.equal(sendMock.mock.callCount(), 1);
     const putCommand = sendMock.mock.calls[0].arguments[0] as any;
     assert.equal(putCommand.input.TableName, 'TestTable');
-    assert.equal(putCommand.input.Item.PK, 'ORG#2');
+    assert.equal(putCommand.input.Item.PK, 'AGG#WorkflowExecution#2');
     assert.equal(putCommand.input.Item.SK, 'SNAP#0000000100');
-    assert.equal(putCommand.input.Item.takenAtSequence, 100);
-    assert.equal(putCommand.input.Item.schemaVersion, 1);
+    assert.equal(putCommand.input.Item.atSequence, 100);
+    assert.equal(putCommand.input.Item.schemaVersion, SNAPSHOT_SCHEMA_VERSION);
     assert.equal(putCommand.input.Item.itemType, 'SNAPSHOT');
-    assert.ok(putCommand.input.Item.takenAt);
+    assert.ok(putCommand.input.Item.createdAt);
   });
 
   test('handles loadStream errors by throwing', async () => {
@@ -155,8 +162,8 @@ describe('snapshot-trigger handler', () => {
       async () => handler(createEvent('INSERT', { 
         itemType: 'EVENT', 
         sequence: 50,
-        PK: 'ORG#1',
-        aggregateType: 'Org',
+        PK: 'AGG#WorkflowExecution#1',
+        aggregateType: 'WorkflowExecution',
         aggregateId: '1'
       })),
       /Load stream failed/
@@ -176,8 +183,8 @@ describe('snapshot-trigger handler', () => {
       async () => handler(createEvent('INSERT', { 
         itemType: 'EVENT', 
         sequence: 50,
-        PK: 'ORG#1',
-        aggregateType: 'Org',
+        PK: 'AGG#WorkflowExecution#1',
+        aggregateType: 'WorkflowExecution',
         aggregateId: '1'
       })),
       /Put command failed/

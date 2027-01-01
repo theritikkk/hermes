@@ -8,7 +8,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, describe, it, mock } from 'node:test';
 import { AslCompiler, ParallelBranchBuilder, WorkflowBuilder } from './workflow.js';
 import { HermesApiError, HermesClient } from './client.js';
 import type { AmazonStatesLanguage, AslParallelState, AslTaskState } from './types.js';
@@ -251,38 +251,75 @@ describe('ParallelBranchBuilder', () => {
 
 //  HermesClient 
 
-describe('HermesClient constructor validation', () => {
-  const validConfig = {
-    commandApiUrl: 'https://cmd.hermes.test',
-    replayApiUrl: 'https://replay.hermes.test',
-    tenantId: 'tenant-test',
-    accessToken: 'test-token',
+describe('HermesClient', () => {
+  const config = { apiUrl: 'https://api.test/api/', idToken: 'token' };
+  let requests: { method: string; url: string; headers: any; body: any }[];
+
+  /** Answers the requests in order. */
+  const answer = (...responses: [number, unknown][]) => {
+    requests = [];
+    mock.method(globalThis, 'fetch', async (url: string, { method, headers, body }: any) => {
+      requests.push({ method, url, headers, body: typeof body === 'string' ? JSON.parse(body) : body });
+      const [status, json] = responses.shift()!;
+      return new Response(status === 204 ? null : JSON.stringify(json), { status });
+    });
   };
+  afterEach(() => mock.restoreAll());
 
-  it('constructs successfully with valid config', () => {
-    const client = new HermesClient(validConfig);
-    assert.ok(client instanceof HermesClient);
+  it('needs an address and a token', () => {
+    assert.throws(() => new HermesClient({ ...config, apiUrl: '' }), /apiUrl is required/);
+    assert.throws(() => new HermesClient({ ...config, idToken: '' }), /idToken is required/);
   });
 
-  it('throws if commandApiUrl is empty', () => {
-    assert.throws(
-      () => new HermesClient({ ...validConfig, commandApiUrl: '' }),
-      /commandApiUrl is required/,
+  it('uploads a document and starts the workflow for it', async () => {
+    const fields = { key: 'uploads/t/a/x.txt', 'Content-Type': 'text/plain' };
+    answer(
+      [201, { assetId: 'a', s3Key: 'uploads/t/a/x.txt', upload: { url: 'https://s3.test/', fields } }],
+      [204, null],
+      [202, { executionId: 'e-1', events: [] }],
     );
+
+    const started = await new HermesClient(config).processDocument('x.txt', Buffer.from('hello'));
+
+    assert.deepEqual(started, { executionId: 'e-1' });
+    assert.deepEqual(requests.map((r) => `${r.method} ${r.url}`), [
+      'POST https://api.test/api/uploads', 'POST https://s3.test/', 'POST https://api.test/api/assets',
+    ]);
+    assert.equal(requests[0].headers.Authorization, 'Bearer token');
+    // S3 must not get the token, and wants the file last.
+    assert.equal(requests[1].headers, undefined);
+    assert.deepEqual([...requests[1].body.keys()], ['key', 'Content-Type', 'file']);
+    assert.equal(requests[2].body.assetId, 'a');
   });
 
-  it('throws if tenantId is empty', () => {
-    assert.throws(
-      () => new HermesClient({ ...validConfig, tenantId: '' }),
-      /tenantId is required/,
+  it('waits while the execution is not visible yet or still running', async () => {
+    answer(
+      [404, { error: 'execution not found' }],
+      [200, { status: 'RUNNING' }],
+      [200, { status: 'COMPLETED', output: { classification: 'invoice' } }],
     );
+    const result = await new HermesClient(config).waitForCompletion('e-1', 1000, 1);
+    assert.equal(result.executionId, 'e-1');
+    assert.deepEqual(result.output, { classification: 'invoice' });
   });
 
-  it('throws if accessToken is empty', () => {
-    assert.throws(
-      () => new HermesClient({ ...validConfig, accessToken: '' }),
-      /accessToken is required/,
+  it('passes on what the API says about an error', async () => {
+    answer([409, { error: 'this execution is still running' }]);
+    await assert.rejects(
+      new HermesClient(config).replayExecution({ executionId: 'e-1', fromStep: 'ocr' }),
+      (error: HermesApiError) => error.statusCode === 409 && /still running/.test(error.message),
     );
+    assert.equal(requests[0].url, 'https://api.test/api/executions/e-1/replay');
+    assert.deepEqual(requests[0].body, { fromStep: 'ocr' });
+  });
+
+  it('registers a workflow with admin-service only', async () => {
+    const definition = WorkflowBuilder.create('w').addStep('a').build();
+    await assert.rejects(new HermesClient(config).registerWorkflow(definition, 'me'), /adminApiUrl/);
+
+    answer([201, { id: '1', name: 'w', version: 1, status: 'DRAFT' }]);
+    await new HermesClient({ ...config, adminApiUrl: 'https://admin.test' }).registerWorkflow(definition, 'me');
+    assert.equal(requests[0].url, 'https://admin.test/api/v1/admin/workflows');
   });
 });
 

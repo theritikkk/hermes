@@ -1,34 +1,79 @@
-# Hermes v1.0.0 — Production-Inspired Engineering Evidence
+# Hermes: Evidence
 
-This document provides a single index of all empirical engineering evidence, validation scripts, test suites, and operational guides across the Hermes platform.
+This page lists what has been tested, what has been seen on AWS, and where the records are.
+
+> **The AWS screenshots and the load test are from August 2026** and show an older version (up to commit `f486f06`). The automatic tests below were run on the current version on 23 December 2026. The current version has been running on AWS since 23 December 2026, without the web pages so far.
 
 ---
 
-## Evidence Checklist
+## Automatic Checks (current version)
 
-| Evidence Category | Verification / Link | Status |
+| Check | Result | How to repeat it |
 |---|---|---|
-| **Automated CI/CD Validation** | [GitHub Actions Workflow](.github/workflows/ci.yml) | Passing |
-| **Infrastructure-as-Code Validation** | `terraform validate` across `dev` & `staging` | Validated (20 configurations) |
-| **Unit & Integration Test Suite** | 260 TS tests, 42 Java tests, 9 Python tests | 311 / 311 Passing |
-| **Code Coverage** | V8 / JaCoCo / Pytest Coverage Reports | 100% Core Domain & Store |
-| **Concurrency & Invariants** | Property & Chaos Tests (`shared/domain`, `shared/event-store`) | Validated |
-| **Monorepo Verification Pipeline** | Single entry point ([`scripts/verify-all.sh`](scripts/verify-all.sh)) | Exit Code 0 |
-| **Comprehensive Test Suite & Plan** | [Test Plan & Verification Matrix](screenshots/aws/tests/test-03/README.md) | Documented (26 test cases) |
-| **Critical Path Smoke Test** | 8-layer critical path verification script ([`scripts/smoke-test.sh`](scripts/smoke-test.sh)) | Functional |
-| **Live Dev Load Test Execution** | Benchmark Report ([`screenshots/aws/tests/test-03/LOAD_TEST.md`](screenshots/aws/tests/test-03/LOAD_TEST.md)) | Executed (Smoke/Baseline: Degraded; Stress: Safety Stop) |
-| **Evidence Documentation** | Evidence Catalog & Provenance ([`screenshots/aws/tests/test-03/evidence/README.md`](screenshots/aws/tests/test-03/evidence/README.md)) | Documented (24 Curated Screenshots) |
+| TypeScript unit tests | 314 of 314 pass, on Node.js 22 | `npm run build && npm test` |
+| TypeScript integration tests (DynamoDB Local and moto) | 24 of 24 pass | `docker compose -f docker-compose.test.yml up -d && npm run test:integration` |
+| Java `admin-service` | 19 of 19 pass, on Java 25 | `cd services/admin-service && mvn test` |
+| Java `replay-service` | 23 of 23 pass, on Java 25 | `cd services/replay-service && mvn test` |
+| Python `ai-workers` | 9 of 9 pass | `cd services/ai-workers && PYTHONPATH=. pytest` |
+| Terraform `dev` and `staging` with their 17 modules | valid and formatted | `./scripts/terraform-validate.sh` |
+| Lambda bundles | 15 of 15 build and load | `./scripts/bundle-lambdas.sh` |
+| Component check | 53 of 53 pass | `node --import tsx scripts/system-component-verifier.ts` |
+
+The same tests run on GitHub for every pull request ([`ci.yml`](.github/workflows/ci.yml), [`app-ci.yml`](.github/workflows/app-ci.yml)). `npm run test:coverage` prints the coverage. No minimum is enforced.
 
 ---
 
-## Curated Screenshot Artifacts Layout (`screenshots/aws/tests/test-03/evidence/`)
+## First Document on AWS (23 December 2026)
 
-The repository curates 24 high-resolution production and runtime evidence screenshots:
+The smoke test sent a small text invoice through the current version, on Node.js 22, in a new AWS account:
+
+| What | Seen |
+|---|---|
+| Requests without a token | HTTP 401 |
+| Upload and `POST /assets` | Accepted, HTTP 202 |
+| `document-pipeline-v1` | Succeeded in 5.2 seconds, all 4 steps, no retries |
+| Outbox | All 7 events published, queue and dead-letter queue empty |
+| Lambda | At most 5 functions at once, none throttled (limit of the account: 10) |
+| Status in the API | `COMPLETED` 66 seconds late, so the smoke test failed there. Cause and fix: [INC-2026-05](INCIDENTS.md) |
+| Second run, with the fix | All checks of the smoke test pass. `COMPLETED` 0.6 seconds after the last step. No two updates met in this run, so the fix itself has not been needed yet |
+| First PDF | Not read: the free plan of AWS does not include Textract. Failed cleanly after 4 tries, with the reason in the API, no leftovers and an empty dead-letter queue. The code no longer retries this error |
+
+---
+
+## To Record Again on AWS
+
+| # | What | How | What it should show |
+|---|---|---|---|
+| 1 | Lambda concurrency limit | `aws lambda get-account-settings --region ap-south-1` | 1,000. In August a low limit probably caused the load test failures |
+| 2 | Smoke test | `export AUTH_TOKEN=$(./scripts/get-token.sh) && ./scripts/smoke-test.sh` | All checks pass, including 401 without a token |
+| 3 | A real document | Upload an invoice as a PDF or photo on the web page | Text, type, fields, CSV download. The smoke test uses a text file, which does not go through Textract |
+| 4 | A damaged document | Upload a broken PDF, then "Try again" | Reason of the failure, rollback in the history, new linked execution |
+| 5 | Outbox | Event store item and dashboard after step 2 | `outboxStatus = PUBLISHED`, queue empty |
+| 6 | Dead letters | Send a broken message to `hermes-dev-outbox`, wait for 5 deliveries | Alarm mail, entry in `GET /dlq`, discard with a reason |
+| 7 | Sign-in | Web page, and Cognito with its groups | Sign-in with a new password at first use |
+| 8 | Load test: smoke, baseline, stress | `npm run test:load -- --yes` with `PROFILE` | No HTTP 503 |
+| 9 | Screenshots 1 to 14 and 20 to 24 below | [`SCREENSHOTS_INSTRUCTIONS.md`](SCREENSHOTS_INSTRUCTIONS.md) | Current functions, state machine, dashboard and alarms |
+| 10 | Costs after a week | AWS Billing, by service | Compare with [`COST_ESTIMATES.md`](COST_ESTIMATES.md) |
+
+---
+
+## Records from August 2026
+
+| Record | Result |
+|---|---|
+| [Overview](screenshots/aws/tests/test-03/README.md) | 260 TypeScript, 42 Java and 9 Python tests passed at that time |
+| [Load test on AWS](screenshots/aws/tests/test-03/LOAD_TEST.md) | Smoke 18 of 20 accepted, baseline 68 of 200 accepted, stress not run |
+| [Test cases](screenshots/aws/tests/test-03/TEST_CASES.md) | 30 cases, with today's automatic test and what August's run showed |
+| [List of the screenshots](screenshots/aws/tests/test-03/evidence/README.md) | 24 screenshots |
+
+---
+
+## Screenshots from August 2026 (`screenshots/aws/tests/test-03/evidence/`)
 
 | # | Artifact | File Path | Category | Content Description |
 |---|---|---|---|---|
 | 1 | **Monorepo Verification** | [`evidence/01-monorepo-verification-pass.png`](screenshots/aws/tests/test-03/evidence/01-monorepo-verification-pass.png) | Monorepo Pipeline | Unified verification passing all 5 verification tiers in one run. |
-| 2 | **AWS Lambda** | [`evidence/02-aws-lambda-functions.png`](screenshots/aws/tests/test-03/evidence/02-aws-lambda-functions.png) | AWS Configuration | 12 deployed Hermes microservices and worker functions in `ap-south-1`. |
+| 2 | **AWS Lambda** | [`evidence/02-aws-lambda-functions.png`](screenshots/aws/tests/test-03/evidence/02-aws-lambda-functions.png) | AWS Configuration | 12 of the 13 Lambda functions of that version in `ap-south-1`. |
 | 3 | **AWS Step Functions** | [`evidence/03-aws-step-functions.png`](screenshots/aws/tests/test-03/evidence/03-aws-step-functions.png) | AWS Configuration | Active `document-pipeline-v1` state machine orchestration. |
 | 4 | **AWS EventBridge** | [`evidence/04-aws-eventbridge-bus.png`](screenshots/aws/tests/test-03/evidence/04-aws-eventbridge-bus.png) | AWS Configuration | EventBridge event bus with 90-day archive for event replay. |
 | 5 | **EventBridge Rules** | [`evidence/05-aws-eventbridge-rules.png`](screenshots/aws/tests/test-03/evidence/05-aws-eventbridge-rules.png) | AWS Configuration | Content-filtered routing rules dispatching workflow events. |
@@ -41,8 +86,8 @@ The repository curates 24 high-resolution production and runtime evidence screen
 | 12 | **CloudWatch Alarms** | [`evidence/12-aws-cloudwatch-alarms.png`](screenshots/aws/tests/test-03/evidence/12-aws-cloudwatch-alarms.png) | AWS Observability | Metric alarms monitoring DLQ depth ($>0$), Lambda errors, and SFN failures. |
 | 13 | **Hermes CLI** | [`evidence/13-hermes-cli-help.png`](screenshots/aws/tests/test-03/evidence/13-hermes-cli-help.png) | Developer CLI | Interactive CLI menu, workflow compiler, and execution triggers. |
 | 14 | **TypeScript Tests** | [`evidence/14-typescript-tests-pass.png`](screenshots/aws/tests/test-03/evidence/14-typescript-tests-pass.png) | Test Suite | 260 unit, integration, and contract tests across 57 suites passing. |
-| 15 | **Property Tests** | [`evidence/15-typescript-property-tests.png`](screenshots/aws/tests/test-03/evidence/15-typescript-property-tests.png) | Test Suite | Property-based testing (`fast-check`) verifying domain invariants. |
-| 16 | **Concurrency Tests** | [`evidence/16-event-store-concurrency-tests.png`](screenshots/aws/tests/test-03/evidence/16-event-store-concurrency-tests.png) | Test Suite | Optimistic concurrency: 100 concurrent workers race, 1 succeeds, 99 fail. |
+| 15 | **Property Tests** | [`evidence/15-typescript-property-tests.png`](screenshots/aws/tests/test-03/evidence/15-typescript-property-tests.png) | Test Suite | Randomised tests of the domain rules in that version. |
+| 16 | **Concurrency Tests** | [`evidence/16-event-store-concurrency-tests.png`](screenshots/aws/tests/test-03/evidence/16-event-store-concurrency-tests.png) | Test Suite | 100 writers race for one version, 1 succeeds, 99 fail (against a mock at that time). |
 | 17 | **Java Admin Tests** | [`evidence/17-java-admin-service-tests.png`](screenshots/aws/tests/test-03/evidence/17-java-admin-service-tests.png) | Test Suite | 19 JUnit 5 tests passing in `services/admin-service`. |
 | 18 | **Java Replay Tests** | [`evidence/18-java-replay-service-tests.png`](screenshots/aws/tests/test-03/evidence/18-java-replay-service-tests.png) | Test Suite | 23 JUnit 5 tests passing in `services/replay-service`. |
 | 19 | **Python AI Tests** | [`evidence/19-python-tests-pass.png`](screenshots/aws/tests/test-03/evidence/19-python-tests-pass.png) | Test Suite | 9 pytest worker test cases passing in `services/ai-workers`. |
@@ -54,31 +99,27 @@ The repository curates 24 high-resolution production and runtime evidence screen
 
 ---
 
-## Architectural Verification Highlights
+## Where the Main Claims Are Tested
 
-1. **Transactional Outbox Guarantee**:
-   - Atomic writes to DynamoDB event store table with outbox items.
-   - SQS stream consumer with batching and idempotency guards preventing dual-write loss.
-
-2. **CQRS Read Model Projections**:
-   - Asynchronous projection handlers consume EventBridge events and project into 6 single-table read models (Execution, Workflow, Asset, Tenant, Usage, Audit).
-
-3. **Event Schema Versioning & Upcasting**:
-   - Transparent schema evolution (v1 → v2) via zero-downtime upcaster pipeline ([`docs/SCHEMA_VERSIONING.md`](docs/SCHEMA_VERSIONING.md)).
-
-4. **Security & Threat Defense**:
-   - Cognito JWT authentication, mandatory `x-tenant-id` header extraction, role-based authorization (Admin, User, Service), and STRIDE threat analysis ([`THREAT_MODEL.md`](THREAT_MODEL.md)).
+| Claim | Test |
+|---|---|
+| Events and their outbox state are stored together, and nothing is lost if publishing fails | `shared/event-store/src/event-store.test.ts`, `services/lambda-workers/outbox-*` , `scripts/local/pipeline.integration.test.ts` |
+| Two writers never store the same version | `shared/event-store/src/concurrency.integration.test.ts` |
+| Read models are correct after repeated, late and unordered events | `execution-projection.integration.test.ts`, `usage-projection.integration.test.ts` |
+| Old events stay readable (v1 → v2 → v3) | `shared/event-store/src/upcaster.test.ts`, `shared/event-schemas/event-schemas.test.ts` ([`docs/SCHEMA_VERSIONING.md`](docs/SCHEMA_VERSIONING.md)) |
+| A failed workflow is rolled back | `saga-compensator/src/handler.test.ts`, `pipeline.integration.test.ts` |
+| Every route needs a token, and tenants are separated | `shared/domain/src/auth.test.ts`, `pipeline.integration.test.ts` ([`THREAT_MODEL.md`](THREAT_MODEL.md)) |
 
 ---
 
 ## Demonstration & Review Artifacts
 
-- [**DEMO.md**](DEMO.md) — 10–15 minute live presentation script & walkthrough steps
+- [**DEMO.md**](DEMO.md) — script for a demonstration
 - [**RUNBOOK.md**](RUNBOOK.md) — Operations, deployment playbooks, and disaster recovery
-- [**INTERVIEW_GUIDE.md**](INTERVIEW_GUIDE.md) — Architectural defense & elevator introduction pitches
-- [**SLO.md**](SLO.md) — Service Level Objectives, error budgets, and burn rate alerts
-- [**COST_ESTIMATES.md**](COST_ESTIMATES.md) — Operational AWS monthly cost breakdown
+- [**INTERVIEW_GUIDE.md**](INTERVIEW_GUIDE.md) — design questions and answers
+- [**SLO.md**](SLO.md) — service level objectives and error budgets
+- [**COST_ESTIMATES.md**](COST_ESTIMATES.md) — cost per document, and a comparison with other products
 - [**TESTING.md**](TESTING.md) — Multi-language testing guide and commands
-- [**TEST_PLAN.md**](screenshots/aws/tests/test-03/TEST_PLAN.md) — 15-section test plan
-- [**TEST_CASES.md**](screenshots/aws/tests/test-03/TEST_CASES.md) — 26-scenario test case matrix
-- [**LOAD_TEST.md**](screenshots/aws/tests/test-03/LOAD_TEST.md) — Live dev load test report
+- [**TEST_PLAN.md**](screenshots/aws/tests/test-03/TEST_PLAN.md) — test plan
+- [**TEST_CASES.md**](screenshots/aws/tests/test-03/TEST_CASES.md) — 30 test cases
+- [**LOAD_TEST.md**](screenshots/aws/tests/test-03/LOAD_TEST.md) — load test report from August 2026

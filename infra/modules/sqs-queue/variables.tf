@@ -32,14 +32,10 @@ variable "kms_key_id" {
   default = null
 }
 
-variable "allow_dynamodb_streams" {
-  type    = bool
-  default = false
-}
-
-variable "dynamodb_stream_arn" {
-  type    = string
-  default = ""
+variable "eventbridge_rule_arn_pattern" {
+  type        = string
+  description = "ARN pattern of the EventBridge rules that may send to the DLQ"
+  default     = null
 }
 
 variable "tags" {

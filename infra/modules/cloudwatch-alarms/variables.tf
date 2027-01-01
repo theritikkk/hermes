@@ -6,6 +6,10 @@ variable "dlq_alarms" {
   }))
   default = {}
 }
+variable "outbox_queue_name" {
+  type    = string
+  default = null
+}
 variable "dynamodb_table_names" {
   type    = map(string)
   default = {}

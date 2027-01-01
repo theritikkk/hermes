@@ -43,8 +43,9 @@ describe('outbox-publisher handler', () => {
   });
 
   test('handles malformed SQS body gracefully', async () => {
-    const event = createEvent([{ body: 'not-json' }]);
-    await handler(event);
+    const event = createEvent([{ messageId: 'bad', body: 'not-json' }]);
+    // Reported as failed, so SQS moves it to the DLQ instead of dropping it.
+    assert.deepEqual(await handler(event), { batchItemFailures: [{ itemIdentifier: 'bad' }] });
     assert.equal(mockEbSend.mock.calls.length, 0);
   });
 
@@ -90,6 +91,8 @@ describe('outbox-publisher handler', () => {
     assert.equal(mockEbSend.mock.calls.length, 1);
     const ebCall = mockEbSend.mock.calls[0].arguments[0].input;
     assert.equal(ebCall.Entries[0].EventBusName, 'TestBus');
+    // The projection rules in infra/environments/dev match on this source.
+    assert.equal(ebCall.Entries[0].Source, 'hermes.outbox-publisher');
     assert.equal(ebCall.Entries[0].DetailType, 't1');
     const detail = JSON.parse(ebCall.Entries[0].Detail);
     assert.equal(detail.eventId, 'e1');
@@ -117,19 +120,27 @@ describe('outbox-publisher handler', () => {
     assert.equal(dbCall.ExpressionAttributeValues[':published'], 'PUBLISHED');
   });
 
-  test('throws if EventBridge publish has FailedEntryCount > 0', async () => {
-    mockEbSend.mock.mockImplementation(async () => ({ FailedEntryCount: 1 }));
-    const event = createEvent([{
+  test('reports only the record that EventBridge rejected', async () => {
+    mockEbSend.mock.mockImplementation(async (command: any) => ({
+      FailedEntryCount: command.input.Entries[0].Detail.includes('rejected') ? 1 : 0,
+    }));
+    const record = (id: string) => ({
+      messageId: id,
       body: JSON.stringify({
         dynamodb: {
-          NewImage: { outboxStatus: { S: 'PENDING' } },
-          Keys: { PK: { S: 'pk1' }, SK: { S: 'sk1' } }
+          NewImage: { outboxStatus: { S: 'PENDING' }, eventId: { S: id } },
+          Keys: { PK: { S: id }, SK: { S: 'sk1' } }
         }
       })
-    }]);
+    });
 
-    await assert.rejects(handler(event), /EventBridge publish failed/);
-    assert.equal(mockDbSend.mock.calls.length, 0); // shouldn't update db if EB failed
+    const result = await handler(createEvent([record('ok-1'), record('rejected'), record('ok-2')]));
+
+    assert.deepEqual(result, { batchItemFailures: [{ itemIdentifier: 'rejected' }] });
+    assert.deepEqual(
+      mockDbSend.mock.calls.map((c: any) => c.arguments[0].input.Key.PK),
+      ['ok-1', 'ok-2'], // a rejected event stays PENDING
+    );
   });
 
   test('processes multiple valid records', async () => {

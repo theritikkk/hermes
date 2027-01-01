@@ -138,6 +138,8 @@ export const handler = async (
     log.info('no webhookUrl configured for tenant, skipping', { tenantId: detail.tenantId });
     return;
   }
+  // Without a secret the receiver could not tell our calls from forged ones.
+  if (!webhookSecret) throw new Error(`${secretParam} is not set`);
 
   const payload = JSON.stringify({
     id: detail.eventId,
@@ -149,8 +151,7 @@ export const handler = async (
     deliveredAt: new Date().toISOString(),
   });
 
-  const secret = webhookSecret ?? 'default-webhook-secret';
-  const signature = createHmac('sha256', secret).update(payload).digest('hex');
+  const signature = createHmac('sha256', webhookSecret).update(payload).digest('hex');
 
   await deliverWithRetry(webhookUrl, payload, signature, log);
 
@@ -160,7 +161,8 @@ export const handler = async (
       Timestamp: Date.now(),
       CloudWatchMetrics: [{
         Namespace: 'Hermes/Webhooks',
-        Dimensions: [['tenantId', 'eventType']],
+        // No dimensions: CloudWatch bills every combination of their values as a metric.
+        Dimensions: [[]],
         Metrics: [{ Name: 'WebhookDelivered', Unit: 'Count' }],
       }],
     },

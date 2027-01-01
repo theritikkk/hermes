@@ -9,7 +9,7 @@
 
 The load testing strategy evaluates the performance boundaries of Hermes under varying concurrency profiles. Specifically, it seeks to:
 
-1. **Quantify Ingestion Throughput & Latency**: Measure `POST /assets` response times and verify whether DynamoDB `TransactWriteItems` + JWT validation stays within the target SLA ($p95 < 300\text{ms}$, $p99 < 500\text{ms}$).
+1. **Quantify Ingestion Throughput & Latency**: Measure `POST /assets` response times and verify whether the token check and the DynamoDB transaction stay within the target SLA ($p95 < 300\text{ms}$, $p99 < 500\text{ms}$).
 2. **Validate Outbox Stream Backpressure**: Ensure high-throughput writes to the event store do not saturate the transactional outbox queue (`hermes-dev-outbox`) or cause DynamoDB throttling.
 3. **Verify Concurrency Limits**: Validate that concurrent requests from multiple tenants do not encounter race conditions, aggregate sequence corruption, or partition key hot-spotting.
 4. **Enforce Safety & Cost Controls**: Ensure load testing does not induce runaway cloud costs, infinite loops, or unthrottled Lambda concurrency spikes.
@@ -29,13 +29,12 @@ The load testing strategy evaluates the performance boundaries of Hermes under v
                                               ▼
                                        [ Command API Lambda ]
                                               │
-                      ┌───────────────────────┴───────────────────────┐
-                      ▼                                               ▼
-         [ DynamoDB Event Store ]                            [ DynamoDB Outbox ]
-      (Aggregate Partition Append)                        (Outbox Partition Append)
+                                              ▼
+                                   [ DynamoDB Event Store ]
+                          (two events and their outbox state, one transaction)
 ```
 
-Under load, the primary path tested is the **synchronous ingestion boundary** (`POST /assets` → Command API Lambda → DynamoDB `TransactWriteItems`). Downstream asynchronous consumers (Outbox Publisher, EventBridge bus, Step Functions state machines) process the generated event backlog via their respective pull/push integrations.
+Under load, the primary path tested is the **synchronous ingestion boundary** (`POST /assets` → `command-api` → DynamoDB `TransactWriteItems`). Downstream asynchronous consumers (Outbox Publisher, EventBridge bus, Step Functions state machines) work through the backlog afterwards.
 
 ---
 
@@ -81,13 +80,27 @@ Because Hermes runs on live AWS serverless infrastructure, load testing incorpor
 
 ## 6. Execution Instructions
 
+Before the first run, check the Lambda concurrency limit of the account. In August a low limit ended the test:
+
+```bash
+aws lambda get-account-settings --region ap-south-1 --query AccountLimit.ConcurrentExecutions
+```
+
+Both options need the token of a user in the groups `User` and `Service`:
+
+```bash
+export AUTH_TOKEN=$(./scripts/get-token.sh)
+```
+
+Both upload a small text file. Text files are not sent to Textract, so a run does not pay for text recognition.
+
 ### Option A: Built-in Node.js Harness (Zero Dependencies)
 
 ```bash
 # 1. Validate harness logic with simulated dry-run:
 npm run test:load -- --dry-run
 
-# 2. Run Smoke Profile against deployed staging endpoint:
+# 2. Run Smoke Profile against the deployed API:
 export BASE_URL="https://<api-gateway-id>.execute-api.ap-south-1.amazonaws.com"
 export PROFILE=smoke
 npm run test:load -- --yes
@@ -106,5 +119,5 @@ npm run test:load -- --yes
 ```bash
 # Prerequisites: k6 installed (https://k6.io)
 export TARGET_URL="https://<api-gateway-id>.execute-api.ap-south-1.amazonaws.com"
-k6 run --env TARGET_URL=$TARGET_URL benchmarks/k6/load-test.js
+k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN benchmarks/k6/load-test.js
 ```

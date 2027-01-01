@@ -1,15 +1,24 @@
 import type { Handler } from 'aws-lambda';
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DEFAULT_TENANT_ID, extractedTextKey } from '@hermes/domain';
 import { runActivity, ActivityInput } from '@hermes/activity-runner';
+import { CLASSIFIER, classifyText } from './classifier';
+
+const s3 = new S3Client({});
 
 export async function classify(input: ActivityInput): Promise<Record<string, unknown>> {
-  const text = (input.priorOutput?.extractedText as string) ?? '';
-  const label = text.includes('invoice') ? 'invoice' : 'general';
-  return {
-    s3Key: input.s3Key,
-    classification: label,
-    confidence: 0.85,
-    classifier: 'stub-v1',
-  };
+  const { executionId, tenantId = DEFAULT_TENANT_ID } = input;
+  const Bucket = process.env.ARTIFACT_BUCKET;
+  if (!Bucket) throw new Error('Missing ARTIFACT_BUCKET');
+
+  // Built from the execution, not read from the previous output, so a step can
+  // only ever see text of its own execution.
+  const { Body } = await s3.send(
+    new GetObjectCommand({ Bucket, Key: extractedTextKey(tenantId, executionId) }),
+  );
+  const text = await Body!.transformToString();
+
+  return { s3Key: input.s3Key, ...classifyText(text), classifier: CLASSIFIER };
 }
 
 export const handler: Handler = async (event) =>

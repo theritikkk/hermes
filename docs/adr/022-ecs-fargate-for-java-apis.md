@@ -27,3 +27,7 @@ Deploy Java API services (`command-api`, `query-api`, `replay-service`, `admin-s
 - ADR-013: Node.js/TypeScript Lambda Runtime
 - ADR-011: Removed Components
 - Original project constraint: serverless-only architecture
+
+## Update, December 2026
+
+The decision stands: the deployed platform has no servers. ECS Fargate would be the place to run `replay-service` and `admin-service`, but always-on tasks and a database have a fixed monthly price. Everything the beta needs, including replays and dead-letter operations, is in `command-api`.

@@ -17,10 +17,10 @@ Step Functions is a **process manager** that:
 - Executes workflow ASL definitions versioned in `workflows/templates/`.
 - **Started by EventBridge**, not by command-api: a rule on `WorkflowExecutionStarted` targets the state machine ARN directly with an input transformer mapping event payload  SFN input. IAM role on the rule grants `states:StartExecution`.
 - Invokes **activity workers** (Lambda) with `{ executionId, stepName, tenantId, input }`.
-- On activity success/failure, workers append domain events; SFN proceeds based on Task result.
+- On success or a permanent failure, workers append domain events themselves; SFN proceeds based on Task result.
 - Does **not** store authoritative history  SFN execution history is operational only.
 
-Replay starts a **new** SFN execution linked via `parentExecutionId` in `WorkflowExecutionReplayStarted` event.
+Replay starts a **new** execution. Its `WorkflowExecutionStarted` event carries `replayOf`, `replayFromStep` and `replayReason`, and the results of the steps before `replayFromStep` are copied with it, marked `reusedFrom`. The state machine runs from the start; a worker whose result is already stored returns it without working or costing anything. So one state machine serves both first runs and replays.
 
 ## Consequences
 

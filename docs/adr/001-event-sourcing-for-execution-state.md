@@ -31,7 +31,7 @@ Use **event sourcing** for workflow execution (and asset registration) aggregate
 **Negative**
 
 - Event schema evolution requires `eventVersion` and upcasters.
-- Streams grow unbounded  need archival policy (S3 export) for old executions.
+- Streams grow without limit. An archival policy (S3 export) for old executions is still to be built.
 - Developers must think in events, not CRUD  steeper onboarding.
 
 ## Alternatives Considered

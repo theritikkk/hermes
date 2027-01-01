@@ -1,131 +1,96 @@
 # Hermes Platform  Architectural & Technical Reference
 
-> **Principal Engineer Reference Guide**
-> An event-sourced, CQRS-based workflow orchestration platform natively engineered on AWS (TypeScript + Node.js Lambdas, Java 25 + Spring Boot, Step Functions, EventBridge, DynamoDB, Aurora PostgreSQL, OpenSearch, Cognito, S3).
+A reference for engineers: keys, components and where to find them in the code. Diagrams of the flows are in [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`DIAGRAMS.md`](DIAGRAMS.md).
 
 ---
 
-## 1. System Architecture Overview
+## 1. System Overview
 
-Hermes decouples state mutation from state observation through strict **Event Sourcing** and **CQRS (Command Query Responsibility Segregation)** boundaries.
+Hermes separates changing state from reading it: **Event Sourcing** on the command side, **CQRS** read models on the query side.
 
-```
-                  
-                                   Command Side (Write Path)               
-                  
-                                               
-                                               
- Client   API Gateway  command-api (TypeScript / Lambda)
-                                               
-                                               
-                                      DynamoDB Event Store
-                              (PK: TENANT#t#EXEC#id, SK: EVT#seq)
-                                               
-                                     DynamoDB Streams
-                                               
-                                               
-                                       Outbox SQS Queue
-                                               
-                                               
-                                    outbox-publisher Lambda
-                                               
-                                               
-                                          EventBridge
-                                         /           \
-                                        /             \
-                  /               \
-                   Orchestration Side                   Query Side       
-                                 
-                                                                         
-                             Step Functions Engine           execution-projection Lambda
-                             (Per-version ASL)                            
-                                                                         
-                               Activity Workers                  DynamoDB Read Model
-                            (Node.js / Lambda Token)             (Current Execution State)
-                                                                         
-                                                                         
-                              POST /api/v1/step-results               query-api (TypeScript / Lambda)
-                                   (command-api)                          
-                                                                          
-                                                                     Dashboard / UI
-```
+| Side | Path |
+|---|---|
+| Write | client → CloudFront → API Gateway → `command-api` → DynamoDB event store |
+| Outbox | event store stream → EventBridge Pipe → SQS → `outbox-publisher` → EventBridge |
+| Orchestration | EventBridge → Step Functions → `validate-worker`, `ocr-worker`, `classify-worker`, `extract-worker`, which append to the event store. On failure `saga-compensator` |
+| Read | EventBridge → `execution-projection`, `usage-projection` → read models → `query-api` → client |
 
 ---
 
 ## 2. DynamoDB Single-Table Design Schema
 
-The event store table (`hermes-dev-event-store`) uses a single-table layout supporting event append, snapshot retrieval, idempotency guards, and time-travel replay queries.
+Everything in `hermes-dev-event-store`:
 
-| Item Type | Partition Key (`PK`) | Sort Key (`SK`) | Attributes & Details |
+| Item | `PK` | `SK` | Content |
 |---|---|---|---|
-| **Aggregate Metadata** | `EXEC#<executionId>` | `META` | `workflowName`, `workflowVersion`, `tenantId`, `status`, `version` (optimistic locking) |
-| **Domain Event** | `EXEC#<executionId>` | `EVT#<10-digit seq>` | `eventId`, `eventType`, `eventVersion`, `correlationId`, `occurredAt`, `payload` (JSON) |
-| **Aggregate Snapshot** | `EXEC#<executionId>` | `SNAP#<10-digit seq>` | `atSequence`, `stateJson`, `createdAt`, `tenantId` |
-| **Idempotency Key** | `TENANT#<tenantId>` | `IDEM#<key>` | `executionId`, `createdAt`, `ttl` (24-hour expiration) |
+| **Aggregate metadata** | `AGG#<type>#<id>` | `META` | `version`, checked and raised with every append |
+| **Event** | `AGG#<type>#<id>` | `EVT#<10-digit seq>#<eventId>` | `eventType`, `eventVersion`, `tenantId`, `correlationId`, `occurredAt`, `payload`, `outboxStatus`, `publishedAt` |
+| **Snapshot** | `AGG#<type>#<id>` | `SNAP#<10-digit seq>` | state after that event, `schemaVersion` |
+| **Upload counter** | `QUOTA#<tenantId>#<userId>` | `UPLOADS#<date>` | files of that day, expires |
+| **Dead letter** | `DLQ#<queue>` | `MSG#<messageId>` | body, reason, `status` (`OPEN`, `REDRIVEN`, `PURGED`), who closed it, expires after 90 days |
 
-### Secondary Index (`GSI1`)
-- `GSI1PK`: `TENANT#<tenantId>#WORKFLOW#<workflowName>`
-- `GSI1SK`: `EXEC#<executionId>`
-- **Use Case**: Allows instantaneous listing of all workflow executions for a specific tenant and workflow definition.
+`<type>` is `Asset` or `WorkflowExecution`. There are no separate idempotency items: a repeated registration is recognised by the asset, a repeated step by its `StepCompleted` event.
+
+**Index `GSI1`**: `TENANT#<tenantId>#<type>` / `occurredAt`, the events of a tenant in order of time.
+
+Read models use `TENANT#<tenantId>` / `EXEC#<executionId>`; the index `ByStartedAt` lists a tenant's documents, newest first.
 
 ---
 
 ## 3. The 4 Core Platform Pillars
 
-### Pillar 1: Time-Travel Replay Engine (`services/replay-service`)
-- **State Machine**: [`ExecutionStateProjector.java`](../services/replay-service/src/main/java/com/hermes/replay/application/ExecutionStateProjector.java) pure domain fold engine.
-- **Snapshot Acceleration**: Reads the latest snapshot (`SNAP#`) via [`SnapshotStore.java`](../services/replay-service/src/main/java/com/hermes/replay/infrastructure/eventstore/SnapshotStore.java) and resumes event stream loading from `snapshot.resumeFromSequence()`.
-- **Execution Delta**: Differentiates completed steps with valid outputs from modified steps requiring re-dispatch. Injects cached outputs into Step Functions `replayContext`.
+### Pillar 1: Replay and Time Travel
+- **Replay** (`command-api`, `POST /executions/{id}/replay`): starts a new execution linked to the old one. Results of the steps before `fromStep` are taken over with their files, marked `reusedFrom`, and their workers return them instead of working again. Code: `handleReplayExecution` in [`shared/command-handlers`](../shared/command-handlers/src/index.ts).
+- **Time travel** (`services/replay-service`, Java, optional): the state of an execution at any past event or moment, and which steps a replay would reuse. It reads the same table, including snapshots, and changes nothing. Fold: [`ExecutionStateProjector.java`](../services/replay-service/src/main/java/com/hermes/replay/application/ExecutionStateProjector.java).
 
-### Pillar 2: Saga Orchestration & Compensation
-- **Coordinator**: Saga compensation logic is embedded in the command handling pipeline via `@hermes/command-handlers` (TypeScript) and orchestrated through Step Functions ASL catch/retry states.
-- **LIFO Execution**: Tracks completed forward steps and executes inverse compensation steps in reverse order (Last-In, First-Out).
-- **Idempotency**: Maintains an in-aggregate set of completed compensation steps to safeguard against duplicate rollback attempts under activity retries.
+### Pillar 2: Saga Compensation
+- **Coordinator**: the Lambda [`saga-compensator`](../services/lambda-workers/saga-compensator/src/handler.ts), called by the state machine's `Catch` and then by each `CompensationTriggered` event.
+- **Order**: completed steps are undone one at a time, last completed first.
+- **Idempotency**: the aggregate knows which compensations are done, so a repeated event changes nothing.
 
 ### Pillar 3: Fluent Workflow SDK (`shared/sdk/typescript`)
 - **TypeScript DSL**: [`WorkflowBuilder`](../shared/sdk/typescript/src/workflow.ts) programmatically constructs type-safe workflow definitions with retry policies, catch blocks, parallel branches, and saga configurations.
-- **ASL Compiler**: [`AslCompiler`](../shared/sdk/typescript/src/workflow.ts) transforms the builder model into Amazon States Language (ASL) JSON ready for direct submission to the Step Functions `CreateStateMachine` API.
-- **TypeScript Client**: [`client.ts`](../shared/sdk/typescript/src/client.ts) zero-dependency, `fetch`-based `HermesClient` for starting executions, polling status, and calling replay endpoints.
+- **ASL Compiler**: [`AslCompiler`](../shared/sdk/typescript/src/workflow.ts) turns the model into Amazon States Language (ASL) JSON for the Step Functions `CreateStateMachine` API. The deployed templates in `workflows/templates/` are written by hand.
+- **TypeScript Client**: [`client.ts`](../shared/sdk/typescript/src/client.ts) `HermesClient` without dependencies: upload and process a document, wait for the result, get the text, replay, and work with dead letters.
+- **CLI**: `npx tsx shared/sdk/typescript/src/cli.ts --help`.
 
-### Pillar 4: Workflow & Event Versioning (`services/admin-service`)
-- **Version Registry**: [`WorkflowVersionRegistry.java`](../services/admin-service/src/main/java/com/hermes/admin/domain/WorkflowVersionRegistry.java) enforces a strict `DRAFT -> ACTIVE -> DEPRECATED` lifecycle.
-- **Version Pinning**: Executions are immutably bound to the `workflowVersion` active at trigger time.
-- **Schema Upcaster**: Event schema upcasting is handled at read time in the `@hermes/event-store` TypeScript package and via JSON Schema definitions in `shared/event-schemas/`. A chain of pure payload transformations converts older event payloads (v1 -> v2 -> v3) transparently.
+### Pillar 4: Workflow & Event Versioning
+- **Version Registry**: [`WorkflowVersionRegistry.java`](../services/admin-service/src/main/java/com/hermes/admin/domain/WorkflowVersionRegistry.java) in `services/admin-service` (Java, optional) enforces the lifecycle `DRAFT` → `ACTIVE` → `DEPRECATED`.
+- **Version Pinning**: Every execution records its workflow version. At the moment all executions run `document-pipeline-v1`; routing by version is not built yet.
+- **Schema Upcaster**: [`upcaster.ts`](../shared/event-store/src/upcaster.ts) brings older events to the current version whenever they are read ([`SCHEMA_VERSIONING.md`](SCHEMA_VERSIONING.md)).
 
 ---
 
-## 4. AWS Native Service Rationale
+## 4. Why These Services
 
-| Service | Role in Hermes | Rationale over Multi-Cloud / Generic Abstractions |
+| Service | Role in Hermes | Why |
 |---|---|---|
-| **TypeScript + Node.js** | Command API, Query API, Lambda Workers, Activity Workers, Event Projections | Stateless, I/O-bound Lambda handlers with sub-100ms cold start. npm workspace shares `@hermes/*` domain packages. |
-| **Java 25 + Spring Boot** | Replay Service, Admin Service | Spring Security for Cognito JWT validation, Spring Data JPA + Flyway for PostgreSQL schema management, Micrometer CloudWatch export. Runs on ECS Fargate. |
-| **AWS Step Functions** | Process Manager | Serverless, visual, durable workflow execution engine. Manages state machine transitions without custom poller infrastructure. |
-| **AWS EventBridge** | Event Bus | Native integration backbone. Direct EventBridge-to-Step-Functions targets eliminate Lambda glue code. |
-| **Amazon DynamoDB** | Event Store & Read Model | Infinite auto-scaling write throughput under bursting activity completions with zero connection pool limits. |
-| **Amazon SQS + DLQ** | Outbox Buffer & Dead-Letter Queue | Guarantees at-least-once outbox publishing with configurable visibility timeouts and redrive policies. |
-| **Amazon OpenSearch** | Derived Search Index | Sub-second full-text document search and analytics over workflow execution outputs. |
-| **AWS Secrets Manager & SSM** | Security & Configuration | Centralized secret rotation and parameters for service configurations and database credentials. |
+| **Lambda, TypeScript** | All 15 deployed functions | Short, I/O-bound work, no cost while idle, shared `@hermes/*` packages |
+| **Step Functions** | Process manager | Durable retries and a visible run for every document, without servers |
+| **EventBridge** | Event bus and pipe | Starts Step Functions directly, fans out with filters, keeps an archive for replays |
+| **DynamoDB** | Event store and read models | Transactions, a change stream, no connections to manage, pay per request |
+| **SQS** | Outbox buffer and dead letters | Retries message by message |
+| **Amazon Textract** | Text, invoice and receipt fields | Pay per page, no model to host |
+| **Cognito** | Accounts, groups, tokens | Free for the first 10,000 monthly users |
+| **CloudFront + S3** | Web pages | One address for pages and API |
+| **OpenSearch** (optional) | Search index | Only when people need to search across documents, billed by the hour |
+| **Java 25 + Spring Boot** (optional) | `replay-service`, `admin-service` | Not deployed; would run on ECS Fargate with PostgreSQL for `admin-service` |
 
 ---
 
-## 5. DLQ & Operational Management Commands
+## 5. Operating Hermes
 
-### Inspect DLQ Messages
 ```bash
-curl -X GET -H "Authorization: Bearer $TOKEN" https://admin.hermes.internal/api/v1/dlq?maxMessages=20
+export BASE_URL=$(cd infra/environments/dev && terraform output -raw api_invoke_url)
+export AUTH_TOKEN=$(./scripts/get-token.sh)
+alias hermes="npx tsx shared/sdk/typescript/src/cli.ts"
+
+hermes document process invoice.pdf                       # upload, wait, print the result
+hermes execution status <executionId>
+hermes replay trigger <executionId> --from-step classify
+hermes dlq list                                           # group Admin
+hermes dlq redrive <messageId>
+hermes dlq purge <messageId> --reason "test data"
 ```
 
-### Redrive Message
-```bash
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "X-Operator-ID: op-1" \
-  -d '{"receiptHandle":"$HANDLE","body":"$BODY"}' \
-  https://admin.hermes.internal/api/v1/dlq/$MSG_ID/redrive
-```
-
-### Trigger Time-Travel Replay
-```bash
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "X-Tenant-ID: tenant-dev" \
-  -d '{"executionId":"exec-101","fromStep":"ocr","skipCompletedSteps":true,"reason":"Replay from ocr"}' \
-  https://replay.hermes.internal/replay
-```
+More in [`RUNBOOK.md`](../RUNBOOK.md).

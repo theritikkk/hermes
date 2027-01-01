@@ -10,7 +10,7 @@ ENV="${HERMES_ENV:-dev}"
 echo ""
 echo "  Hermes Developer CLI  (Region: ${REGION}, Env: ${ENV})"
 echo ""
-echo "1) Run Unit Tests across Workspaces"
+echo "1) Build & Run Unit Tests across Workspaces"
 echo "2) Build & Bundle All Lambda Functions"
 echo "3) Deploy Lambdas to AWS"
 echo "4) Execute Live Critical-Path Smoke Test"
@@ -23,6 +23,7 @@ read -p "Select an option [1-6]: " CHOICE
 case "$CHOICE" in
   1)
     echo " Running Unit Tests..."
+    npm run build
     npm test
     ;;
   2)

@@ -7,9 +7,14 @@
  *
  * Usage:
  *   npx tsx scripts/load-test.ts --dry-run
+ *   export AUTH_TOKEN=$(./scripts/get-token.sh)   # a user in the groups User and Service
  *   BASE_URL=https://<api-id>.execute-api.ap-south-1.amazonaws.com PROFILE=smoke npx tsx scripts/load-test.ts --yes
  *   BASE_URL=https://<api-id>.execute-api.ap-south-1.amazonaws.com PROFILE=baseline npx tsx scripts/load-test.ts --yes
  *   BASE_URL=https://<api-id>.execute-api.ap-south-1.amazonaws.com PROFILE=stress npx tsx scripts/load-test.ts --yes
+ *
+ * It uploads one small text file, then registers it again and again under new asset
+ * ids. Only the Service group may do that, and it has no daily upload limit. Text
+ * files are not sent to Textract, so the test does not pay for OCR.
  *
  * Safety:
  *   - Requires explicit BASE_URL (fails on placeholders).
@@ -18,6 +23,7 @@
  *   - Hard limit on max concurrency (max 50).
  */
 
+import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 
 interface LoadProfile {
@@ -96,7 +102,10 @@ const selectedProfile = PROFILES[profileName] || PROFILES.smoke;
 
 const BASE_URL = (process.env.BASE_URL || process.env.TARGET_URL || '').trim().replace(/\/+$/, '');
 const AUTH_TOKEN = process.env.AUTH_TOKEN || '';
-const TENANT_ID = process.env.TENANT_ID || 'tenant-load-test';
+// The API takes the tenant from the token, so the report does too.
+const TENANT_ID: string = AUTH_TOKEN
+  ? JSON.parse(Buffer.from(AUTH_TOKEN.split('.')[1] ?? '', 'base64url').toString() || '{}')['custom:tenantId']
+  : 'none';
 const WORKFLOW_NAME = process.env.WORKFLOW_NAME || 'document-pipeline-v1';
 const WORKFLOW_VERSION = parseInt(process.env.WORKFLOW_VERSION || '1', 10);
 const CONCURRENCY = Math.min(
@@ -115,7 +124,7 @@ function printBanner() {
   console.log(`  Workflow       : ${WORKFLOW_NAME} (v${WORKFLOW_VERSION})`);
   console.log(`  Concurrency    : ${CONCURRENCY} workers`);
   console.log(`  Total Requests : ${TOTAL_REQUESTS}`);
-  console.log(`  Auth           : ${AUTH_TOKEN ? 'Bearer Token configured' : 'None (IAM / dev role headers)'}`);
+  console.log(`  Auth           : ${AUTH_TOKEN ? 'Bearer Token configured' : 'None'}`);
   console.log(`  Dry Run        : ${isDryRun ? 'YES (Simulated)' : 'NO (Live Traffic)'}`);
   console.log('================================================================\n');
 }
@@ -177,18 +186,41 @@ function computeReport(results: RequestResult[], totalDurationMs: number): TestR
   };
 }
 
+/** Uploads the file that every request registers, and returns its key. */
+async function uploadTestFile(): Promise<string> {
+  const response = await fetch(`${BASE_URL}/uploads`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${AUTH_TOKEN}` },
+    body: JSON.stringify({ fileName: 'load-test.txt' }),
+  });
+  if (!response.ok) {
+    throw new Error(`POST /uploads answered HTTP ${response.status}: ${await response.text()}`);
+  }
+  const { s3Key, upload } = (await response.json()) as {
+    s3Key: string;
+    upload: { url: string; fields: Record<string, string> };
+  };
+  const form = new FormData();
+  for (const [name, value] of Object.entries(upload.fields)) form.append(name, value);
+  form.append('file', new Blob(['Invoice number 1. Hermes load test.']));
+  const sent = await fetch(upload.url, { method: 'POST', body: form });
+  if (!sent.ok) throw new Error(`The upload answered HTTP ${sent.status}`);
+  return s3Key;
+}
+
+let testFileKey = 'dry-run.txt';
+
 async function sendSingleRequest(index: number): Promise<RequestResult> {
   const payload = {
-    s3Key: `load-test/${TENANT_ID}/${Date.now()}-${index}.pdf`,
-    contentType: 'application/pdf',
+    assetId: randomUUID(),
+    s3Key: testFileKey,
+    contentType: 'text/plain',
     workflowName: WORKFLOW_NAME,
     workflowVersion: WORKFLOW_VERSION,
   };
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'x-tenant-id': TENANT_ID,
-    'x-role': 'User',
   };
 
   if (AUTH_TOKEN) {
@@ -319,6 +351,14 @@ async function main() {
     console.error('SAFETY WARNING: You are about to run a load test against live AWS infrastructure.');
     console.error('To proceed, re-run with --yes or set CONFIRM_NON_PROD=true');
     process.exit(1);
+  }
+
+  if (!isDryRun) {
+    if (!AUTH_TOKEN) {
+      console.error('ERROR: AUTH_TOKEN is required. Get one with: export AUTH_TOKEN=$(./scripts/get-token.sh)');
+      process.exit(1);
+    }
+    testFileKey = await uploadTestFile();
   }
 
   console.log(`Starting load test execution...`);

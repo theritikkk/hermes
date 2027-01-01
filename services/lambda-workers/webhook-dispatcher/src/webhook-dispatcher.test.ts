@@ -97,7 +97,7 @@ describe('webhook-dispatcher handler', () => {
     assert.equal(fetchMock.mock.callCount(), 0);
   });
 
-  test('uses default secret if webhookSecret is missing', async () => {
+  test('sends nothing unsigned: fails if webhookSecret is missing', async () => {
     const tenantId = 'tenant-4';
     ssmMock.mock.restore();
     ssmMock = mock.method(SSMClient.prototype, 'send', async (cmd: any) => {
@@ -105,9 +105,9 @@ describe('webhook-dispatcher handler', () => {
       return { Parameter: undefined };
     });
     
-    await handler(createEvent(tenantId));
+    await assert.rejects(handler(createEvent(tenantId)), /webhookSecret is not set/);
     
-    assert.equal(fetchMock.mock.callCount(), 1);
+    assert.equal(fetchMock.mock.callCount(), 0);
   });
 
   test('delivers POST payload with proper structure and User-Agent', async () => {

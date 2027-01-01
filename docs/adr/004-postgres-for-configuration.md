@@ -32,3 +32,7 @@ Phase 1 exception: `document-pipeline-v1` loaded from repo JSON; no Postgres dep
 |-------------|------------------|
 | DynamoDB for config | Poor fit for relational queries and multi-row transactions |
 | Config in Parameter Store only | No relational integrity; awkward for workflow definition graphs |
+
+## Update, December 2026
+
+The PostgreSQL part stayed optional. `admin-service` stores workflow definitions, versions and tenants in it and has tests, but it is not deployed: a database that runs around the clock has a fixed monthly price, and Hermes aims at none. The deployed platform takes its workflow templates from `workflows/templates/`, and accounts live in Cognito.

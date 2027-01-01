@@ -10,20 +10,23 @@ Relying on a `tenantId` provided directly in the request body is a significant s
 
 ## Decision
 
-The `tenantId` must be extracted exclusively from the Cognito JWT `custom:tenantId` claim using a Spring Security filter. We enforce tenant isolation through a three-layer defense:
+The tenant comes exclusively from the `custom:tenantId` claim of the Cognito ID token.
 
-1. **JWT claim validation:** Extract and trust only the tenant ID from the signed token.
-2. **DynamoDB condition expressions:** Ensure operations are scoped to the parsed tenant ID.
-3. **IAM `dynamodb:LeadingKeys` condition:** Enforce partition key isolation at the infrastructure layer.
+1. **API Gateway** checks signature, issuer, audience and expiry of the token on every route.
+2. **The handlers** take the tenant from the verified claims (`extractAuthContext`) and compare it with any tenant named in the request (`enforceTenantIsolation`). A request without verified claims is refused, also when it does not come through API Gateway.
+3. **The data** is keyed by tenant: read models use `TENANT#{tenantId}` as the partition key, uploads live under `uploads/{tenantId}/`, and a command for an execution of another tenant is answered with 404.
+4. The attribute is set when an administrator creates the account. Users cannot change it.
+
+Only the `Admin` group may name another tenant.
 
 ## Consequences
 
 **Positive**
-- Deep defense in depth.
-- Tenants cannot cross-contaminate data, even in the event of application-level bugs.
+- A client cannot choose its tenant, and a forgotten check in one place is caught by the keys.
 
 **Negative**
-- Slightly increased complexity in local testing, requiring mock JWTs with valid claims.
+- Local tests need claims. `npm run local` signs in against a local Cognito stand-in for that.
+- The Lambda roles are shared by all tenants. A `dynamodb:LeadingKeys` condition per tenant would add a check outside the application, but needs separate credentials for every request. Not done.
 
 ## Alternatives Considered
 

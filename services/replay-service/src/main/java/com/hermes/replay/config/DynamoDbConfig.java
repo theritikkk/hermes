@@ -11,7 +11,7 @@ import java.net.URI;
 @Configuration
 public class DynamoDbConfig {
 
-    @Value("${aws.region:us-east-1}")
+    @Value("${aws.region}")
     private String region;
 
     @Value("${aws.dynamodb.endpoint-override:}")

@@ -17,13 +17,13 @@ variable "source_code_hash" {
 
 variable "handler" {
   type        = string
-  description = "Function entrypoint handler (e.g. dist/handler.handler)"
+  description = "Function entrypoint handler (e.g. handler.handler)"
 }
 
 variable "runtime" {
   type        = string
   description = "Lambda execution runtime"
-  default     = "nodejs20.x"
+  default     = "nodejs22.x"
 }
 
 variable "enable_sqs_trigger" {
@@ -71,6 +71,36 @@ variable "sqs_batch_size" {
   type        = number
   description = "Maximum batch size for SQS event source mapping"
   default     = 10
+}
+
+variable "sqs_partial_batch_response" {
+  type        = bool
+  description = "Whether the handler returns batchItemFailures for the messages it could not process"
+  default     = false
+}
+
+variable "enable_stream_trigger" {
+  type        = bool
+  description = "Whether to invoke this function from a DynamoDB stream"
+  default     = false
+}
+
+variable "stream_trigger_arn" {
+  type        = string
+  description = "ARN of the DynamoDB stream that invokes this function"
+  default     = null
+}
+
+variable "stream_filter_pattern" {
+  type        = string
+  description = "JSON filter pattern for the stream records that invoke this function"
+  default     = null
+}
+
+variable "schedule_expression" {
+  type        = string
+  description = "EventBridge schedule that invokes this function, such as rate(5 minutes)"
+  default     = null
 }
 
 variable "eventbridge_pattern" {

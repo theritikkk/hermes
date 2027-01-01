@@ -8,10 +8,16 @@
         {
           "Variable": "$.replayContext.cachedOutputs.validate",
           "IsPresent": true,
-          "Next": "OcrChoice"
+          "Next": "UseCachedValidate"
         }
       ],
       "Default": "Validate"
+    },
+    "UseCachedValidate": {
+      "Type": "Pass",
+      "InputPath": "$.replayContext.cachedOutputs.validate",
+      "ResultPath": "$.validateOutput",
+      "Next": "OcrChoice"
     },
     "Validate": {
       "Type": "Task",
@@ -28,6 +34,10 @@
       },
       "Retry": [
         {
+          "ErrorEquals": ["NonRetryableError"],
+          "MaxAttempts": 0
+        },
+        {
           "ErrorEquals": ["States.ALL"],
           "IntervalSeconds": 2,
           "MaxAttempts": 3,
@@ -37,6 +47,7 @@
       "Catch": [
         {
           "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
           "Next": "CompensateSaga"
         }
       ],
@@ -49,10 +60,16 @@
         {
           "Variable": "$.replayContext.cachedOutputs.ocr",
           "IsPresent": true,
-          "Next": "ClassifyChoice"
+          "Next": "UseCachedOcr"
         }
       ],
       "Default": "Ocr"
+    },
+    "UseCachedOcr": {
+      "Type": "Pass",
+      "InputPath": "$.replayContext.cachedOutputs.ocr",
+      "ResultPath": "$.ocrOutput",
+      "Next": "ClassifyChoice"
     },
     "Ocr": {
       "Type": "Task",
@@ -70,6 +87,10 @@
       },
       "Retry": [
         {
+          "ErrorEquals": ["NonRetryableError"],
+          "MaxAttempts": 0
+        },
+        {
           "ErrorEquals": ["States.ALL"],
           "IntervalSeconds": 2,
           "MaxAttempts": 3,
@@ -79,6 +100,7 @@
       "Catch": [
         {
           "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
           "Next": "CompensateSaga"
         }
       ],
@@ -91,10 +113,16 @@
         {
           "Variable": "$.replayContext.cachedOutputs.classify",
           "IsPresent": true,
-          "Next": "ParallelEnrichment"
+          "Next": "UseCachedClassify"
         }
       ],
       "Default": "Classify"
+    },
+    "UseCachedClassify": {
+      "Type": "Pass",
+      "InputPath": "$.replayContext.cachedOutputs.classify",
+      "ResultPath": "$.classifyOutput",
+      "Next": "ParallelEnrichment"
     },
     "Classify": {
       "Type": "Task",
@@ -112,6 +140,10 @@
       },
       "Retry": [
         {
+          "ErrorEquals": ["NonRetryableError"],
+          "MaxAttempts": 0
+        },
+        {
           "ErrorEquals": ["States.ALL"],
           "IntervalSeconds": 2,
           "MaxAttempts": 3,
@@ -121,6 +153,7 @@
       "Catch": [
         {
           "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
           "Next": "CompensateSaga"
         }
       ],
@@ -172,6 +205,13 @@
         }
       ],
       "ResultPath": "$.parallelOutput",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "CompensateSaga"
+        }
+      ],
       "Next": "Index"
     },
     "Index": {
@@ -188,6 +228,13 @@
         }
       },
       "ResultPath": "$.indexOutput",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "CompensateSaga"
+        }
+      ],
       "Next": "WorkflowSucceeded"
     },
     "CompensateSaga": {
@@ -198,9 +245,18 @@
         "Payload": {
           "executionId.$": "$.executionId",
           "tenantId.$": "$.tenantId",
-          "reason": "Step failure in document-pipeline-v2"
+          "reason.$": "$.error.Error"
         }
       },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 5,
+          "BackoffRate": 2.0
+        }
+      ],
+      "ResultPath": "$.compensation",
       "Next": "WorkflowFailed"
     },
     "WorkflowSucceeded": {

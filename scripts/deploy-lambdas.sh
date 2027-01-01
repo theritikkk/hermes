@@ -28,6 +28,7 @@ LAMBDAS=(
   "validate-worker"
   "ocr-worker"
   "classify-worker"
+  "extract-worker"
   "execution-projection"
   "usage-projection"
   "opensearch-projection"
@@ -37,6 +38,7 @@ LAMBDAS=(
   "dlq-handler"
   "webhook-dispatcher"
   "outbox-republisher"
+  "saga-compensator"
 )
 
 if [ ! -d "$BUILD" ]; then
@@ -53,6 +55,12 @@ for NAME in "${LAMBDAS[@]}"; do
   if [ ! -f "$ZIP_FILE" ]; then
     echo "Warning: $ZIP_FILE not found (did bundle-lambdas.sh run?), skipping $NAME"
     FAILED+=("$NAME")
+    continue
+  fi
+
+  if [ "$NAME" = "opensearch-projection" ] && ! aws lambda get-function \
+    --function-name "$FUNCTION_NAME" --region "$AWS_REGION" --no-cli-pager >/dev/null 2>&1; then
+    echo "Skipping $FUNCTION_NAME: OpenSearch is off (enable_opensearch in Terraform)"
     continue
   fi
 
@@ -74,7 +82,7 @@ done
 
 echo ""
 if [ ${#FAILED[@]} -eq 0 ]; then
-  echo "All ${#LAMBDAS[@]} Lambdas deployed successfully."
+  echo "Lambdas deployed successfully."
 else
   echo "Deployed $((${#LAMBDAS[@]} - ${#FAILED[@]}))/${#LAMBDAS[@]} Lambdas."
   echo "Skipped (zip not found): ${FAILED[*]}"

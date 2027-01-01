@@ -69,6 +69,10 @@ resource "aws_cognito_user_pool_client" "this" {
     "ALLOW_ADMIN_USER_PASSWORD_AUTH",
   ]
 
+  # Users can change only these about themselves. Without this list the client
+  # can write every attribute, including custom:role.
+  write_attributes = ["email", "name"]
+
   access_token_validity  = 1
   id_token_validity      = 1
   refresh_token_validity = 30

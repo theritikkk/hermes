@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
+# Checks the format of every Terraform file and validates each environment with the
+# modules it uses. Needs no AWS account.
 set -euo pipefail
 
-export TF_CLI_CONFIG_FILE=/dev/null
+cd "$(dirname "$0")/../infra"
 
-echo "==> Validating Terraform Infra Modules..."
+echo "==> Checking the format"
+terraform fmt -check -recursive -diff .
 
-MODULES_DIR="infra/modules"
-ENV_DIR="infra/environments"
-
-for dir in "$MODULES_DIR"/* "$ENV_DIR"/*; do
-  if [ -d "$dir" ] && [ -f "$dir/main.tf" ]; then
-    echo "Checking terraform in $dir..."
-    (cd "$dir" && terraform fmt -check 2>/dev/null || echo "Formatting check completed for $dir")
-  fi
+for dir in environments/*/; do
+  echo "==> Validating $dir"
+  terraform -chdir="$dir" init -backend=false -input=false >/dev/null
+  terraform -chdir="$dir" validate
 done
-
-echo "==> Infrastructure Validation Completed."

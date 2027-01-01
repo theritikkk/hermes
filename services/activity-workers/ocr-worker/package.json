@@ -3,9 +3,16 @@
   "version": "1.0.0",
   "private": true,
   "main": "dist/handler.js",
-  "scripts": { "build": "tsc", "test": "node --import tsx --test src/**/*.test.ts" },
+  "scripts": {
+    "build": "tsc",
+    "test": "node --import tsx --test src/*.test.ts"
+  },
   "dependencies": {
-    "@hermes/activity-runner": "*"
+    "@hermes/activity-runner": "*",
+    "@aws-sdk/client-s3": "^3.637.0",
+    "@aws-sdk/client-textract": "^3.637.0",
+    "@hermes/domain": "*",
+    "@hermes/textract": "*"
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.143",

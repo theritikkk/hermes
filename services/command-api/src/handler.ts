@@ -8,13 +8,30 @@ import {
   enforceRBAC,
   TenantIsolationError,
   RBACError,
+  UnauthenticatedError,
 } from '@hermes/domain';
-import { DynamoEventStore, EventBridgePublisher } from '@hermes/event-store';
-import { handleRegisterAsset, handleRecordStepResult } from '@hermes/command-handlers';
+import { ConcurrencyError, DynamoEventStore } from '@hermes/event-store';
+import {
+  ReplayRefusedError,
+  handleRecordStepResult,
+  handleRegisterAsset,
+  handleReplayExecution,
+} from '@hermes/command-handlers';
 import { createLogger } from '@hermes/observability';
+import { DeadLetterError, listDeadLetters, purgeDeadLetter, redriveDeadLetter } from './dlq';
+import { copyArtifacts } from './replay';
+import {
+  InvalidUploadError,
+  UploadLimitError,
+  countUpload,
+  createUpload,
+  enforceKeyAccess,
+} from './uploads';
+
+const REPLAY_REFUSED_STATUS = { not_found: 404, not_finished: 409, unknown_step: 400 };
 
 const eventStore = new DynamoEventStore(process.env.EVENT_STORE_TABLE!);
-const publisher = new EventBridgePublisher(process.env.EVENT_BUS_NAME!, 'hermes.command-api');
+
 function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
   return {
     statusCode,
@@ -24,17 +41,32 @@ function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
 }
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
-  const auth = extractAuthContext(event);
-  const log = createLogger({
-    service: 'command-api',
-    correlationId: randomUUID(),
-    tenantId: auth.tenantId,
-    userId: auth.userId,
-  });
+  let log = createLogger({ service: 'command-api', correlationId: randomUUID() });
 
   try {
+    const auth = extractAuthContext(event);
+    log = createLogger({
+      service: 'command-api',
+      correlationId: randomUUID(),
+      tenantId: auth.tenantId,
+      userId: auth.userId,
+    });
+
     const method = event.requestContext.http.method;
     const path = event.rawPath;
+
+    // -----------------------------------------------------------------
+    // 0. POST /uploads (permission to send one file to S3)
+    // -----------------------------------------------------------------
+    if (method === 'POST' && path === '/uploads') {
+      enforceRBAC(auth, 'User');
+
+      const body = JSON.parse(event.body ?? '{}');
+      const effectiveTenantId = enforceTenantIsolation(auth, body.tenantId);
+      const upload = await createUpload(auth, effectiveTenantId, body.fileName);
+      log.info('upload prepared', { assetId: upload.assetId });
+      return json(201, upload);
+    }
 
     // -----------------------------------------------------------------
     // 1. POST /assets (RegisterAsset command)
@@ -55,13 +87,15 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         workflowName: body.workflowName,
         workflowVersion: body.workflowVersion,
         clientRequestId: body.clientRequestId,
+        requestedBy: auth.userId,
       };
 
       if (!command.s3Key) {
         return json(400, { error: 's3Key is required' });
       }
+      enforceKeyAccess(auth, effectiveTenantId, command.assetId, command.s3Key);
 
-      const result = await handleRegisterAsset(command, { eventStore, publisher });
+      const result = await handleRegisterAsset(command, { eventStore });
       log.info('RegisterAsset command accepted', {
         executionId: result.executionId,
         tenantId: command.tenantId,
@@ -96,7 +130,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         return json(400, { error: 'executionId and stepName are required' });
       }
 
-      const result = await handleRecordStepResult(command, { eventStore, publisher });
+      const result = await handleRecordStepResult(command, { eventStore });
       log.info('RecordStepResult command accepted', {
         executionId: command.executionId,
         tenantId: command.tenantId,
@@ -106,8 +140,93 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(202, result);
     }
 
+    // -----------------------------------------------------------------
+    // 3. POST /executions/{executionId}/replay (process the document again)
+    // -----------------------------------------------------------------
+    const replayOf = path.match(/^\/executions\/([^/]+)\/replay$/)?.[1];
+    if (method === 'POST' && replayOf) {
+      enforceRBAC(auth, 'User');
+
+      const body = JSON.parse(event.body ?? '{}');
+      const effectiveTenantId = enforceTenantIsolation(auth, body.tenantId);
+
+      const result = await handleReplayExecution(
+        {
+          commandType: 'ReplayExecution',
+          tenantId: effectiveTenantId,
+          executionId: replayOf,
+          fromStep: body.fromStep,
+          reason: body.reason,
+          requestedBy: auth.userId,
+        },
+        {
+          eventStore,
+          prepare: async (plan) => {
+            // Reading a document again costs as much as reading a new one.
+            await countUpload(auth, effectiveTenantId);
+            await copyArtifacts(plan);
+          },
+        },
+      );
+      log.info('replay accepted', { replayOf, executionId: result.executionId });
+      return json(202, result);
+    }
+
+    // -----------------------------------------------------------------
+    // 4. /dlq: messages that ran out of retries (operators only)
+    // -----------------------------------------------------------------
+    if (path === '/dlq' || path.startsWith('/dlq/')) {
+      enforceRBAC(auth, 'Admin');
+      const [, , id, action] = path.split('/');
+
+      if (method === 'GET' && !id) {
+        return json(200, await listDeadLetters(event.queryStringParameters?.maxMessages));
+      }
+      if (method === 'POST' && id && action === 'redrive') {
+        const result = await redriveDeadLetter(id, auth.userId);
+        log.info('dead letter sent again', { messageId: id });
+        return json(200, result);
+      }
+      if (method === 'DELETE' && id && !action) {
+        const { reason } = JSON.parse(event.body ?? '{}');
+        const result = await purgeDeadLetter(id, auth.userId, reason);
+        log.warn('dead letter discarded', { messageId: id, reason });
+        return json(200, result);
+      }
+    }
+
     return json(404, { error: 'not found' });
   } catch (err) {
+    if (err instanceof UnauthenticatedError) {
+      return json(401, { error: err.message });
+    }
+
+    if (err instanceof SyntaxError) {
+      return json(400, { error: 'request body is not valid JSON' });
+    }
+
+    if (err instanceof InvalidUploadError) {
+      return json(400, { error: err.message });
+    }
+
+    if (err instanceof ReplayRefusedError) {
+      return json(REPLAY_REFUSED_STATUS[err.reason], { error: err.message });
+    }
+
+    if (err instanceof DeadLetterError) {
+      return json(err.statusCode, { error: err.message });
+    }
+
+    if (err instanceof UploadLimitError) {
+      log.warn('daily upload limit reached');
+      return json(429, { error: err.message });
+    }
+
+    if (err instanceof ConcurrencyError) {
+      log.warn('command lost a write race', { error: err.message });
+      return json(409, { error: 'the resource was modified at the same time, please retry' });
+    }
+
     if (err instanceof TenantIsolationError || err instanceof RBACError) {
       log.warn('authorization check failed', { error: err.message });
       return json(403, { error: err.message });

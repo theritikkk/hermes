@@ -1,6 +1,8 @@
 # Hermes Evidence Archive — Curated Artifacts
 
-This directory contains **24 curated, high-fidelity empirical screenshots** demonstrating the end-to-end functionality, AWS serverless infrastructure, multi-tier test suites, and live non-production load test observability of the **Hermes** platform.
+This directory contains **24 screenshots** of the AWS resources, the test runs and the load test.
+
+> **Recorded in August 2026, before the private-beta changes** (up to commit `f486f06`). Since then, sign-in is required, uploads, text recognition with Textract and the fields of invoices were added, and events are stored and published differently. The screenshots show the older version. What has to be recorded again is listed in [`EVIDENCE.md`](../../../../../EVIDENCE.md#to-record-again-on-aws).
 
 All artifacts in this directory are non-destructively organized from empirical captures:
 1. Artifacts `01` through `20` are curated from the baseline archive at `screenshots/aws/tests/test-01/`.
@@ -14,7 +16,7 @@ All artifacts in this directory are non-destructively organized from empirical c
 | Final Filename | Original Filename | Category | What It Proves | Direct Evidence |
 |---|---|---|---|:---:|
 | `01-monorepo-verification-pass.png` | `Screenshot 2026-08-12 at 16.32.11.png` | REPOSITORY VERIFICATION EVIDENCE | Unified pipeline (`./scripts/verify-all.sh`) passing all 5 tiers (TypeScript, Java, Python, Terraform, TS build) with exit code 0 | **YES** |
-| `02-aws-lambda-functions.png` | `Screenshot 2026-08-12 at 16.34.12.png` | AWS CONFIGURATION EVIDENCE | 12 deployed Hermes microservices and worker functions running in AWS region `ap-south-1` | **YES** |
+| `02-aws-lambda-functions.png` | `Screenshot 2026-08-12 at 16.34.12.png` | AWS CONFIGURATION EVIDENCE | 12 of the 13 Lambda functions of that version in `ap-south-1`; the list continues below the visible part | **YES** |
 | `03-aws-step-functions.png` | `Screenshot 2026-08-12 at 16.34.37.png` | AWS CONFIGURATION EVIDENCE | Active `document-pipeline-v1` state machine orchestration definition and execution engine | **YES** |
 | `04-aws-eventbridge-bus.png` | `Screenshot 2026-08-12 at 16.35.04.png` | AWS CONFIGURATION EVIDENCE | Custom `hermes-dev-events` event bus configured with an enabled 90-day event archive | **YES** |
 | `05-aws-eventbridge-rules.png` | `Screenshot 2026-08-12 at 16.35.13.png` | AWS CONFIGURATION EVIDENCE | Content-filtered routing rules dispatching workflow events to targets | **YES** |
@@ -27,8 +29,8 @@ All artifacts in this directory are non-destructively organized from empirical c
 | `12-aws-cloudwatch-alarms.png` | `Screenshot 2026-08-12 at 16.39.44.png` | AWS OBSERVABILITY EVIDENCE | CloudWatch metric alarms monitoring DLQ depth ($>0$), Lambda runtime errors, and SFN failures | **YES** |
 | `13-hermes-cli-help.png` | `Screenshot 2026-08-12 at 16.29.53.png` | REPOSITORY VERIFICATION EVIDENCE | Hermes TypeScript CLI (`@hermes/cli`) interactive help menu and workflow command options | **YES** |
 | `14-typescript-tests-pass.png` | `Screenshot 2026-08-13 at 16.23.08.png` | REPOSITORY VERIFICATION EVIDENCE | 260 unit, integration, and contract tests across 57 suites passing with 0 failures via `node:test` | **YES** |
-| `15-typescript-property-tests.png` | `Screenshot 2026-08-13 at 16.23.12.png` | REPOSITORY VERIFICATION EVIDENCE | Property-based testing (`fast-check`) verifying domain invariants over 100+ randomized event streams | **YES** |
-| `16-event-store-concurrency-tests.png` | `Screenshot 2026-08-13 at 16.17.29.png` | REPOSITORY VERIFICATION EVIDENCE | Optimistic concurrency control: 100 concurrent workers race for sequence 1, 1 succeeds, 99 fail with OCC exception | **YES** |
+| `15-typescript-property-tests.png` | `Screenshot 2026-08-13 at 16.23.12.png` | REPOSITORY VERIFICATION EVIDENCE | Randomised tests of the domain rules in that version. They use `fast-check` since December 2026 | **YES** |
+| `16-event-store-concurrency-tests.png` | `Screenshot 2026-08-13 at 16.17.29.png` | REPOSITORY VERIFICATION EVIDENCE | 100 writers race for one version against a mock: 1 succeeds, 99 fail. The current test uses DynamoDB Local | **YES** |
 | `17-java-admin-service-tests.png` | `Screenshot 2026-08-13 at 16.24.33.png` | REPOSITORY VERIFICATION EVIDENCE | `services/admin-service` Maven JUnit 5 test suite passing 19/19 tests with JaCoCo reports | **YES** |
 | `18-java-replay-service-tests.png` | `Screenshot 2026-08-13 at 16.24.45.png` | REPOSITORY VERIFICATION EVIDENCE | `services/replay-service` Maven JUnit 5 test suite passing 23/23 tests (ReplayEngine, Snapshots) | **YES** |
 | `19-python-tests-pass.png` | `Screenshot 2026-08-13 at 16.25.16.png` | REPOSITORY VERIFICATION EVIDENCE | `services/ai-workers` pytest suite passing 9/9 worker test cases (embed, NER, AI gateway) | **YES** |

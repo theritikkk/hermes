@@ -8,18 +8,16 @@ import com.hermes.replay.domain.TenantId;
 public class TenantContext {
     private final TenantId tenantId;
     private final String userId;
-    private final String role;
 
     private static final ThreadLocal<TenantContext> CONTEXT = new ThreadLocal<>();
 
-    private TenantContext(TenantId tenantId, String userId, String role) {
+    private TenantContext(TenantId tenantId, String userId) {
         this.tenantId = tenantId;
         this.userId = userId;
-        this.role = role;
     }
 
-    public static TenantContext set(TenantId tenantId, String userId, String role) {
-        TenantContext ctx = new TenantContext(tenantId, userId, role);
+    public static TenantContext set(TenantId tenantId, String userId) {
+        TenantContext ctx = new TenantContext(tenantId, userId);
         CONTEXT.set(ctx);
         return ctx;
     }

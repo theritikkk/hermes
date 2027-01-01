@@ -10,23 +10,25 @@ Publishing an event directly to EventBridge inline after a DynamoDB write introd
 
 ## Decision
 
-Implement the **Transactional Outbox** pattern via DynamoDB Streams  SQS  `outbox-publisher` Lambda  EventBridge  mark published.
+Implement the **Transactional Outbox** pattern with this path: DynamoDB Stream → EventBridge Pipe → SQS → `outbox-publisher` Lambda → EventBridge → mark as published.
 
-The intermediate SQS queue is placed between DynamoDB Streams and the publisher Lambda because DynamoDB Streams records are not re-processed after a Lambda failure. SQS provides a Dead Letter Queue (DLQ), configurable retries, and visibility timeouts to ensure robust processing.
+- The **pipe** only lets inserted events with `outboxStatus = PENDING` through, so marking an event as published does not trigger the path again. It moves records without code of our own.
+- The **SQS queue** separates events from each other. A Lambda that reads a stream directly retries a failing batch and blocks its shard until the batch succeeds or expires. In the queue a bad message is retried on its own, up to 5 times, and then moves to the dead-letter queue while the others continue.
 
 ## Consequences
 
 **Positive**
-- Guaranteed at-least-once delivery of events to EventBridge.
-- Survives transient network failures and EventBridge outages.
+- At-least-once delivery of every stored event.
+- Survives failures of the network, of the publisher and of EventBridge.
+- No polling of the table.
 
 **Negative**
-- Introduces approximately 100-500ms of additional projection lag. This is acceptable as CQRS read models are eventually consistent by design.
+- Events reach the bus a moment after the command returns. The target is one second; it has not been measured on AWS yet. Read models are eventually consistent by design.
 
 ## Alternatives Considered
 
 | Alternative | Rejected because |
 |-------------|------------------|
-| Saga orchestrator | Overkill for a simple event publishing mechanism. |
-| EventBridge Pipes | Lacks Dead Letter Queue (DLQ) support natively on the DynamoDB Streams source. |
-| Inline retry | Insufficient, as retries do not survive if the Lambda execution times out or crashes completely. |
+| Lambda directly on the stream | One bad record holds up its shard, and there is no queue to look into or redrive from. |
+| Pipe directly to EventBridge | Works, but the pipe cannot mark the event as published, which `outbox-republisher` needs to find stranded events. |
+| Inline publish with retry | Does not survive a crash or timeout between the write and the publish. |

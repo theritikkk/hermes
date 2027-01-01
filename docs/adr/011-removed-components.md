@@ -15,15 +15,15 @@ Remove or defer the following:
 | Component | Disposition | Rationale |
 |-----------|-------------|-----------|
 | `audit-service` | **Removed** | Event store is the audit log |
-| `billing-service` (standalone) | **Deferred** | Usage projection off events in Phase 2 |
+| `billing-service` (standalone) | **Deferred** | `usage-projection` counts usage per tenant; nothing is billed |
 | `ingestion-service` (standalone) | **Merged**  `command-api` | Upload is `RegisterAsset` command |
-| `search-service` (write path) | **Removed** | Projections write OpenSearch; `query-api` reads |
-| SNS | **Removed** | EventBridge fan-out sufficient |
+| `search-service` (write path) | **Removed** | `opensearch-projection` writes the index when it is enabled |
+| SNS between services | **Removed** | EventBridge fan-out sufficient. SNS only sends alarm mails |
 | SQS on every SFN step | **Default off** | SFNLambda direct; SQS only for AI backpressure (Phase 2) |
 | Distributed locks | **Deferred** | No cross-aggregate lock requirement in Phase 12 |
 | Plugin system | **Deferred** | Activity registry in config replaces speculative plugin API |
 | Visual workflow builder | **Phase 4** | Emits ASL; not engineering core |
-| ClamAV virus scan | **Phase 3** | Real need, but not load-bearing for pipeline proof |
+| Virus scan | **Open** | Needed before public sign-up ([`THREAT_MODEL.md`](../../THREAT_MODEL.md), known gaps) |
 
 ## Consequences
 

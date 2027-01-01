@@ -1,10 +1,8 @@
-# SCREENSHOTS_INSTRUCTIONS.md
-
-# Hermes v1.0.0 — Evidence Capture Guide
+# Hermes: Evidence Capture Guide
 
 This document describes how to collect real evidence from the live AWS deployment.
 
-The goal is to replace placeholders with genuine engineering evidence.
+The goal is to replace the records from August 2026, which show an older version. The complete list of what to record is in [`EVIDENCE.md`](EVIDENCE.md#to-record-again-on-aws). Sign in first, see [`RUNBOOK.md`](RUNBOOK.md): `export AUTH_TOKEN=$(./scripts/get-token.sh)`.
 
 ---
 
@@ -25,7 +23,8 @@ screenshots/
     dynamodb/
     eventbridge/
     api/
-    waf/
+    web/
+    waf/          (only if WAF is on)
 ```
 
 ---
@@ -74,7 +73,7 @@ Open:
 - AWS Step Functions
 
 Select:
-- `document-pipeline-v1`
+- `hermes-dev-document-pipeline-v1`
 
 Run one execution.
 
@@ -111,7 +110,7 @@ Capture:
 - Event Store table
 - Execution Read Model
 - Workflow Read Model
-- Usage Read Model
+- Metrics Read Model
 - Audit Read Model
 
 Save as:
@@ -133,7 +132,9 @@ Save as:
 
 ---
 
-# 7. WAF
+# 7. WAF (optional)
+
+Off by default because it has a fixed monthly price. Capture this only with `enable_waf = true`.
 
 Capture:
 - Web ACL
@@ -178,7 +179,8 @@ Run:
 - `npm test`
 
 Capture:
-- 39 / 39 passing
+- 309 of 309 passing
+- `npm run test:integration`: 24 of 24 passing
 
 Save as:
 - `screenshots/api/unit-tests.png`
@@ -207,6 +209,20 @@ Capture:
 
 Save as:
 - `screenshots/api/github-actions.png`
+
+---
+
+# 13. Web Page
+
+Use an invented invoice, not a real one.
+
+Capture:
+- Sign-in
+- Result with text, type and fields
+- A failed document with its reason and "Try again"
+
+Save as:
+- `screenshots/web/result.png`
 
 ---
 

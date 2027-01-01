@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hermes</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="styles.css" />
+    <script src="config.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <noscript>Hermes needs JavaScript.</noscript>
+
+    <main id="sign-in" class="gate" hidden>
+      <form id="sign-in-form" class="card">
+        <h1>Hermes</h1>
+        <p class="muted">Upload a document and get its text and type.</p>
+        <label>Email <input name="email" type="email" autocomplete="username" required /></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
+        <p class="error" role="alert" hidden></p>
+        <button class="primary">Sign in</button>
+        <p class="muted small">Accounts are by invitation. If you forgot your password, ask the person who invited you.</p>
+      </form>
+    </main>
+
+    <main id="new-password" class="gate" hidden>
+      <form id="new-password-form" class="card">
+        <h1>Choose a password</h1>
+        <p class="muted">At least 12 characters, with an upper-case letter, a lower-case letter, a number and a symbol.</p>
+        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" required /></label>
+        <label>Repeat it <input name="repeat" type="password" autocomplete="new-password" minlength="12" required /></label>
+        <p class="error" role="alert" hidden></p>
+        <button class="primary">Save and continue</button>
+      </form>
+    </main>
+
+    <div id="app" hidden>
+      <header>
+        <a href="#/" class="brand">Hermes</a>
+        <span id="user" class="muted small"></span>
+        <button id="sign-out" class="quiet">Sign out</button>
+      </header>
+
+      <main id="documents">
+        <section id="drop" class="drop">
+          <p><strong>Drop files here</strong> or</p>
+          <button id="choose" class="primary">Choose files</button>
+          <input id="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.txt,.csv" multiple hidden />
+          <p class="muted small">PDF up to 20 pages, PNG, JPG, TXT or CSV, up to 10 MB each</p>
+          <p id="remaining" class="muted small" hidden></p>
+        </section>
+        <ul id="problems" role="alert"></ul>
+
+        <div class="row">
+          <h1>Documents</h1>
+          <button id="list-csv" class="quiet" hidden>Download CSV</button>
+        </div>
+        <p id="empty" class="muted" hidden>Nothing here yet. Your documents appear here after the first upload.</p>
+        <ul id="list"></ul>
+        <button id="more" class="quiet" hidden>Show older documents</button>
+      </main>
+
+      <main id="document" hidden>
+        <a href="#/" class="small">All documents</a>
+        <h1 id="name"></h1>
+        <p id="summary"></p>
+        <p id="failure" class="error" hidden></p>
+        <button id="retry" class="primary" hidden>Try again</button>
+
+        <section id="type" hidden>
+          <h2>Type</h2>
+          <p id="type-name"></p>
+          <p id="type-reason" class="muted small"></p>
+        </section>
+
+        <section id="fields" hidden>
+          <div class="row">
+            <h2>Fields</h2>
+            <button id="fields-csv" class="quiet">Download CSV</button>
+          </div>
+          <p id="fields-skipped" class="muted small"></p>
+          <table id="field-table"></table>
+          <div class="scroll"><table id="item-table"></table></div>
+        </section>
+
+        <section id="text" hidden>
+          <div class="row">
+            <h2>Text</h2>
+            <button id="copy" class="quiet">Copy</button>
+            <button id="download" class="quiet">Download</button>
+          </div>
+          <p id="text-facts" class="muted small"></p>
+          <pre id="text-content" tabindex="0"></pre>
+        </section>
+
+        <section>
+          <h2>Progress</h2>
+          <ol id="steps"></ol>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

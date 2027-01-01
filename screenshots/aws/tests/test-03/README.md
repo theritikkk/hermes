@@ -1,39 +1,38 @@
 # Hermes
 ### Event-Sourced Workflow Orchestration Platform
 
-Hermes is an event-sourced workflow orchestration platform built on AWS serverless primitives. This document provides an empirical verification package designed for technical reviewers and hiring managers to evaluate the platform's distributed systems implementation, code quality, and cloud architecture in 3–5 minutes.
+Hermes is an event-sourced workflow orchestration platform built on AWS serverless primitives. This document provides an empirical verification package for reviewers who want to see what was tested and what was observed on AWS.
 
 Implemented event-sourced workflow execution with DynamoDB persistence, EventBridge routing, SQS-based outbox processing, and Step Functions orchestration.
+
+> **Recorded in August 2026, before the private-beta changes** (up to commit `f486f06`). Since then, sign-in is required, uploads, text recognition with Textract and the fields of invoices were added, and events are stored and published differently. The screenshots show the older version. What has to be recorded again is listed in [`EVIDENCE.md`](../../../../EVIDENCE.md#to-record-again-on-aws).
 
 ---
 
 ## Verification Summary
 
-| Layer | Result | Evidence |
+| Layer | Result in August 2026 | Evidence |
 |---|---|---|
 | **TypeScript** | **260 / 260 PASS** (57 suites, 0 failures) | [`evidence/14-typescript-tests-pass.png`](evidence/14-typescript-tests-pass.png) |
 | **Java** | **42 / 42 PASS** (19 admin-service + 23 replay-service) | [`evidence/17-java-admin-service-tests.png`](evidence/17-java-admin-service-tests.png), [`evidence/18-java-replay-service-tests.png`](evidence/18-java-replay-service-tests.png) |
 | **Python** | **9 / 9 PASS** (pytest 8.4 in `services/ai-workers`) | [`evidence/19-python-tests-pass.png`](evidence/19-python-tests-pass.png) |
 | **Terraform** | **20 / 20 Validated** (18 modules + `dev` + `staging`) | [`evidence/20-terraform-validation-pass.png`](evidence/20-terraform-validation-pass.png) |
-| **CLI** | **Functional** (Interactive CLI & ASL compiler) | [`evidence/13-hermes-cli-help.png`](evidence/13-hermes-cli-help.png) |
+| **CLI** | **Functional** (help screen; the commands have changed since) | [`evidence/13-hermes-cli-help.png`](evidence/13-hermes-cli-help.png) |
 | **AWS Runtime** | **Verified in `ap-south-1`** (Lambda, SFN, EB, DynamoDB, SQS, CW) | Section 2 screenshots below |
 | **Load Testing** | **Live Dev Executed** (Smoke & Baseline: Degraded; Stress: Safety Stop) | [`LOAD_TEST.md`](LOAD_TEST.md) |
 
 ---
 
-## What This Evidence Demonstrates
+## What This Evidence Shows
 
-1. **Event Sourcing & Immutability**: State is captured as an append-only sequence of immutable events (`AssetRegistered`, `WorkflowExecutionStarted`, `StepCompleted`) in DynamoDB with strictly incrementing sequence numbers.
-2. **CQRS Read-Model Projections**: Command handlers append events atomically; asynchronous Lambda projection workers consume EventBridge streams to update single-table query models (`execution-read-model`, `audit-read-model`, `tenant-read-model`).
-3. **Optimistic Concurrency Control (OCC)**: Atomic conditional writes (`TransactWriteItems`) guarantee that when 100 concurrent workers race for sequence 1, exactly 1 succeeds and 99 fail with `ConcurrencyException`.
-4. **Distributed Workflow Orchestration**: AWS Step Functions state machines orchestrate polyglot activity workers (`validate-worker`, `ocr-worker`, `classify-worker`) with ASL-defined retry policies and Catch blocks.
-5. **Transactional Outbox & Dual-Write Prevention**: Writes persist domain events and outbox items in a single transaction; an SQS outbox processor reliably dispatches events to EventBridge without distributed 2PC overhead.
-6. **Dead Letter Queue (DLQ) & Resilience**: Unprocessable messages dead-letter to `hermes-dev-outbox-dlq` after 3 retries; CloudWatch alarms monitor queue depth and automated republishers scan for stale records.
-7. **Time-Travel State Reconstruction**: Java Spring Boot `replay-service` reconstructs aggregate state at any historical point in time, combining aggregate snapshots with incremental delta replays.
-8. **End-to-End Observability**: Structured JSON logging across all microservices, correlated via `traceId`/`executionId`, feeding into a unified CloudWatch dashboard and metric alarms.
-9. **Polyglot Microservices Architecture**: TypeScript for core orchestration/workers, Java 25 (Spring Boot) for admin/replay management, and Python 3.13 for AI text extraction and embeddings.
-10. **Infrastructure as Code (IaC)**: 18 modular Terraform modules defining least-privilege IAM roles, KMS encryption, DynamoDB PITR, and EventBridge archives.
-11. **Automated Testing**: 350 total automated checks across unit, property-based (`fast-check`), chaos concurrency, contract, and infrastructure validation suites.
+1. **Event store**: an append-only sequence of `AssetRegistered`, `WorkflowExecutionStarted` and `StepCompleted` in DynamoDB, with increasing sequence numbers.
+2. **Read models** in DynamoDB, filled by a projection.
+3. **Orchestration**: Step Functions ran `validate`, `ocr` and `classify`. At that time `ocr` and `classify` returned fixed sample results.
+4. **The queues, the event bus with its archive, the rules, the dashboard and the alarms** exist in `ap-south-1`.
+5. **Tests** for TypeScript, Java, Python and Terraform passed.
+6. **The load test was throttled** at 10 parallel clients.
+
+It does not show the complete outbox, compensation, dead-letter handling or sign-in at work. These were finished in December 2026 and are covered by automatic tests ([`TEST_CASES.md`](TEST_CASES.md)). On AWS they are still to be recorded.
 
 ---
 
@@ -61,12 +60,12 @@ Shows the custom `hermes-dev-events` event bus configured with an event archive 
 ![EventBridge Bus](evidence/04-aws-eventbridge-bus.png)
 
 ### EventBridge Content-Filtered Routing Rules
-Shows routing rules dispatching workflow integration events (`WorkflowExecutionStarted`, `StepCompleted`) to target Step Functions and SQS queues.
+Shows routing rules dispatching workflow integration events (`WorkflowExecutionStarted`, `StepCompleted`) to Step Functions and projection Lambdas.
 
 ![EventBridge Rules](evidence/05-aws-eventbridge-rules.png)
 
 ### AWS Lambda Microservices & Activity Workers
-Shows 12 deployed Lambda functions running Node.js, Java, and Python microservices in `ap-south-1`.
+Shows 12 of the 13 Lambda functions of that version, all on Node.js. The list continues below the visible part.
 
 ![AWS Lambda](evidence/02-aws-lambda-functions.png)
 
@@ -80,8 +79,8 @@ Shows the execution read model (`hermes-dev-execution-read-model`) populated asy
 
 ![DynamoDB Read Model](evidence/08-aws-dynamodb-execution-read-model.png)
 
-### DynamoDB Single-Table Deployments Overview
-Shows all 6 single-table DynamoDB instances deployed in `ap-south-1`.
+### DynamoDB Tables Overview
+Shows the DynamoDB tables in `ap-south-1`: the event store and read models. Terraform defines 7 tables in total.
 
 ![DynamoDB Tables](evidence/06-aws-dynamodb-tables.png)
 
@@ -91,7 +90,7 @@ Shows the transactional outbox queue (`hermes-dev-outbox`) and Dead Letter Queue
 ![Amazon SQS](evidence/09-aws-sqs-queues.png)
 
 ### Amazon SQS DLQ Configuration Details
-Shows dead-letter queue attributes with maximum receive count set to 3 and 14-day retention.
+Shows the dead-letter queue without messages. The maximum receive count was 3 at that time; it is 5 now, with 14 days of retention.
 
 ![Amazon SQS DLQ](evidence/10-aws-sqs-dlq.png)
 
@@ -110,7 +109,7 @@ Shows configured alarms for DLQ message depth ($>0$), Lambda runtime errors, and
 ## 3. Hermes Developer CLI
 
 ### Interactive CLI Menu & Workflow Compiler
-Shows the Hermes TypeScript CLI (`@hermes/cli`) providing workflow compilation, execution triggering, and event queries.
+Shows the help screen of the CLI in `shared/sdk/typescript`. Today's commands are in [`docs/ARCHITECTURE_SUMMARY.md`](../../../../docs/ARCHITECTURE_SUMMARY.md#5-operating-hermes).
 
 ![Hermes CLI](evidence/13-hermes-cli-help.png)
 
@@ -118,18 +117,18 @@ Shows the Hermes TypeScript CLI (`@hermes/cli`) providing workflow compilation, 
 
 ## 4. Automated Multi-Language Test Suites
 
-### Full TypeScript Test Suite (260 Tests / 57 Suites)
+### Full TypeScript Test Suite (260 Tests / 57 Suites in August 2026)
 Runs across all monorepo workspaces via Node.js native test runner (`node:test` + `tsx`), verifying domain models, command handlers, and workers with 0 failures.
 
 ![TypeScript Tests](evidence/14-typescript-tests-pass.png)
 
-### Property-Based Invariant Testing (`fast-check`)
-Verifies domain aggregate invariants and schema types across 100+ randomized event streams in `shared/domain`.
+### Property-Based Invariant Testing
+Shows the randomised tests of that version. Since December they use `fast-check` and test the real reducer.
 
 ![Property Tests](evidence/15-typescript-property-tests.png)
 
 ### DynamoDB Event Store Concurrency & Optimistic Locking
-Empirically proves concurrency safety: 100 concurrent workers race for sequence 1 append; exactly 1 succeeds and 99 fail with `ConcurrencyException`.
+100 writers race for the same version; 1 succeeds and 99 fail with `ConcurrencyError`. This ran against a mock. The current test uses DynamoDB Local, Amazon's own engine.
 
 ![Event Store Concurrency](evidence/16-event-store-concurrency-tests.png)
 
@@ -160,7 +159,7 @@ Automated Terraform validation (`terraform validate`) across all 18 infrastructu
 Smoke and baseline profiles were executed against the Hermes development environment (`POST /assets` synchronous ingestion endpoint) using `scripts/load-test.ts`.
 
 - **Smoke Profile ($c=2, n=20$)**: 18/20 (90%) HTTP 202 Accepted, p50 $153.55\text{ms}$ (`EXECUTED — DEGRADED`)
-- **Baseline Profile ($c=10, n=200$)**: 68/200 (34%) HTTP 202 Accepted, 132/200 HTTP 503 (dev Lambda concurrency throttled), p50 $38.97\text{ms}$ on non-throttled writes (`EXECUTED — DEGRADED`)
+- **Baseline Profile ($c=10, n=200$)**: 68/200 (34%) HTTP 202 Accepted, 132/200 HTTP 503 (dev Lambda concurrency throttled), p50 $38.97\text{ms}$ over all 200 responses, most of them quick rejections, so it is not the latency of accepted requests (`EXECUTED — DEGRADED`)
 - **Stress Profile ($c=25, n=1000$)**: Halted prior to execution per safety limits after baseline compute degradation (`NOT EXECUTED — SAFETY STOP`)
 
 *Measured results reflect non-production development tier behavior in `ap-south-1` and do not represent certified production capacity.*
@@ -200,9 +199,9 @@ Shows 18 distinct Lambda container log streams generated on `2026/08/26`.
 # 1. Run full monorepo verification (all 5 tiers)
 ./scripts/verify-all.sh
 
-# 2. Run TypeScript unit and property tests directly
-npm run build
-node --import tsx --test $(find shared services -name "*.test.ts" | grep -v "node_modules" | grep -v ".build")
+# 2. Run the TypeScript tests
+npm run build && npm test
+docker compose -f docker-compose.test.yml up -d && npm run test:integration
 
 # 3. Run Java Spring Boot services
 cd services/admin-service && mvn test && cd ../..

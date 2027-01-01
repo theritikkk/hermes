@@ -23,6 +23,54 @@ resource "aws_cloudwatch_metric_alarm" "dlq_depth" {
   tags = var.tags
 }
 
+# dlq-handler empties the DLQ within seconds, so the depth alarm above only fires
+# when dlq-handler itself is failing. This one fires for every message it files.
+resource "aws_cloudwatch_metric_alarm" "dlq_messages" {
+  for_each = var.dlq_alarms
+
+  alarm_name          = "${var.prefix}-dlq-${each.key}-messages"
+  alarm_description   = "Messages were dead-lettered to ${each.key}. List them with the DLQ admin API"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  metric_name         = "DLQMessageCount"
+  namespace           = "Hermes/Operations"
+  period              = 60
+  statistic           = "Sum"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    queue = each.value.queue_name
+  }
+
+  alarm_actions = [var.sns_topic_arn]
+  tags          = var.tags
+}
+
+# Events are stored but not published
+resource "aws_cloudwatch_metric_alarm" "outbox_backlog" {
+  count = var.outbox_queue_name != null ? 1 : 0
+
+  alarm_name          = "${var.prefix}-outbox-backlog"
+  alarm_description   = "Events have waited in the outbox queue for over 5 minutes"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "ApproximateAgeOfOldestMessage"
+  namespace           = "AWS/SQS"
+  period              = 60
+  statistic           = "Maximum"
+  threshold           = 300
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    QueueName = var.outbox_queue_name
+  }
+
+  alarm_actions = [var.sns_topic_arn]
+  ok_actions    = [var.sns_topic_arn]
+  tags          = var.tags
+}
+
 # EventBridge failed invocations
 resource "aws_cloudwatch_metric_alarm" "eventbridge_failures" {
   alarm_name          = "${var.prefix}-eventbridge-failed-invocations"

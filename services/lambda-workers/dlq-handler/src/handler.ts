@@ -9,9 +9,9 @@
  *     manual redrive tooling.
  *  4. Emits a CloudWatch EMF metric per (queue, tenantId, classification).
  *
- * Messages are NOT deleted by this handler  SQS handles deletion after a
- * successful Lambda return. Throwing causes the message to remain on the DLQ
- * for the configured retention period (7 days).
+ * SQS deletes the message once this handler returns, so the stored item is then
+ * the only copy, and the one that the admin DLQ API lists and redrives. If it
+ * cannot be stored the handler throws, and the message stays on the DLQ.
  *
  * Poison classification:
  *  - receiveCount >= POISON_THRESHOLD (default 5)  POISON
@@ -20,6 +20,7 @@
 import type { SQSEvent } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb';
+import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { createLogger } from '@hermes/observability';
 
 const dynamo = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
@@ -36,26 +37,50 @@ interface ParsedMessage {
   eventType?: string;
   originalBody: unknown;
   errorContext?: unknown;
+  redriveTarget: RedriveTarget;
 }
 
+/**
+ * Where a redrive has to send the message:
+ *  - OUTBOX_QUEUE  a stream record that outbox-publisher could not publish
+ *  - EVENT_BUS     an event that a Lambda or Step Functions target could not take
+ *  - NONE          anything else, such as the batch metadata a stream consumer
+ *                  leaves behind. Its events are still PENDING in the event store,
+ *                  so outbox-republisher picks them up.
+ */
+type RedriveTarget = 'OUTBOX_QUEUE' | 'EVENT_BUS' | 'NONE';
+
 function parseMessage(rawBody: string): ParsedMessage {
+  let outer: any;
+  let inner: any;
   try {
-    const outer = JSON.parse(rawBody);
-    const inner =
+    outer = JSON.parse(rawBody);
+    inner =
       typeof outer.originalMessage === 'string'
         ? JSON.parse(outer.originalMessage)
         : (outer.originalMessage ?? outer);
-
-    return {
-      tenantId: (inner.tenantId ?? outer.tenantId ?? 'unknown') as string,
-      eventId: (inner.eventId ?? outer.eventId) as string | undefined,
-      eventType: (inner.eventType ?? outer.eventType) as string | undefined,
-      originalBody: inner,
-      errorContext: outer.errorContext ?? null,
-    };
   } catch {
-    return { tenantId: 'unknown', originalBody: rawBody };
+    return { tenantId: 'unknown', originalBody: rawBody, redriveTarget: 'NONE' };
   }
+
+  let event = inner;
+  let redriveTarget: RedriveTarget = 'NONE';
+  if (inner.dynamodb?.NewImage) {
+    event = unmarshall(inner.dynamodb.NewImage);
+    redriveTarget = 'OUTBOX_QUEUE';
+  } else if (inner['detail-type'] && inner.detail) {
+    event = inner.detail;
+    redriveTarget = 'EVENT_BUS';
+  }
+
+  return {
+    tenantId: event.tenantId ?? outer.tenantId ?? 'unknown',
+    eventId: event.eventId ?? outer.eventId,
+    eventType: event.eventType ?? outer.eventType,
+    originalBody: inner,
+    errorContext: outer.errorContext ?? null,
+    redriveTarget,
+  };
 }
 
 function classify(receiveCount: number): Classification {
@@ -79,6 +104,11 @@ export const handler = async (event: SQSEvent): Promise<void> => {
 
     const parsed = parseMessage(record.body);
     const classification: Classification = classify(receiveCount);
+    // Lambda and EventBridge name the same thing differently.
+    const failureReason =
+      record.messageAttributes?.ErrorMessage?.stringValue ??
+      record.messageAttributes?.ERROR_MESSAGE?.stringValue ??
+      null;
 
     const log = createLogger({
       service: 'dlq-handler',
@@ -112,10 +142,14 @@ export const handler = async (event: SQSEvent): Promise<void> => {
             eventId: parsed.eventId,
             eventType: parsed.eventType,
             originalBody: parsed.originalBody,
+            rawBody: record.body,
+            redriveTarget: parsed.redriveTarget,
+            status: 'OPEN',
+            failureReason,
             errorContext: parsed.errorContext,
             queueName,
             arrivedAt: new Date().toISOString(),
-            ttl: Math.floor(Date.now() / 1000) + 90 * 24 * 60 * 60, // 90 day TTL
+            expiresAt: Math.floor(Date.now() / 1000) + 90 * 24 * 60 * 60, // removed after 90 days
           },
           // Don't overwrite if already persisted (duplicate delivery)
           ConditionExpression: 'attribute_not_exists(SK)',
@@ -127,7 +161,7 @@ export const handler = async (event: SQSEvent): Promise<void> => {
           err instanceof Error && err.name === 'ConditionalCheckFailedException';
         if (!isConditionalCheck) {
           log.error('failed to persist DLQ event', err, { messageId: record.messageId });
-          // Non-fatal: logging + metric still proceed
+          throw err;
         }
       }
     }
@@ -138,7 +172,7 @@ export const handler = async (event: SQSEvent): Promise<void> => {
         Timestamp: Date.now(),
         CloudWatchMetrics: [{
           Namespace: 'Hermes/Operations',
-          Dimensions: [['queue', 'tenantId', 'classification']],
+          Dimensions: [['queue'], ['queue', 'tenantId', 'classification']],
           Metrics: [{ Name: 'DLQMessageCount', Unit: 'Count' }],
         }],
       },

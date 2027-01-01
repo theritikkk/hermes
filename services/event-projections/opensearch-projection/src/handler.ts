@@ -127,7 +127,8 @@ export const handler = async (
         Timestamp: Date.now(),
         CloudWatchMetrics: [{
           Namespace: 'Hermes/OpenSearch',
-          Dimensions: [['tenantId', 'eventType']],
+          // No dimensions: CloudWatch bills every combination of their values as a metric.
+          Dimensions: [[]],
           Metrics: [{ Name: 'DocumentsIndexed', Unit: 'Count' }],
         }],
       },

@@ -1,131 +1,88 @@
-import { test, describe } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { replayAggregate } from './index';
-import { EventEnvelope } from '@hermes/domain';
+import fc from 'fast-check';
+import {
+  applyWorkflowEvent,
+  EventEnvelope,
+  EventTypes,
+  initialWorkflowExecution,
+} from '@hermes/domain';
+import { currentEventVersion, loadSnapshotAndReplay, replayAggregate, upcastEvent } from './index';
 
-interface SimpleState {
-  sequence: number;
-  count: number;
-}
+const envelope = (sequence: number, eventType: string, payload: Record<string, unknown>) =>
+  ({
+    eventId: `evt-${sequence}`,
+    eventType,
+    eventVersion: 1,
+    aggregateType: 'WorkflowExecution',
+    aggregateId: 'e-1',
+    tenantId: 'tenant-1',
+    correlationId: 'e-1',
+    occurredAt: '2026-08-12T00:00:00Z',
+    sequence,
+    payload,
+  }) as EventEnvelope;
 
-function applyEvent(state: SimpleState, event: EventEnvelope): SimpleState {
-  if (event.sequence <= state.sequence) {
-    throw new Error(`Invalid sequence: ${event.sequence} <= ${state.sequence}`);
-  }
-  return {
-    sequence: event.sequence,
-    count: state.count + 1,
-  };
-}
+const stream = fc
+  .array(fc.tuple(fc.constantFrom('validate', 'ocr', 'classify', 'extract'), fc.boolean()), {
+    maxLength: 60,
+  })
+  .map((steps) => [
+    envelope(1, EventTypes.WorkflowExecutionStarted, { assetId: 'a', s3Key: 'k' }),
+    ...steps.map(([stepName, ok], i) =>
+      ok
+        ? envelope(i + 2, EventTypes.StepCompleted, { stepName, output: { run: i } })
+        : envelope(i + 2, EventTypes.StepFailed, { stepName, error: 'timeout' }),
+    ),
+  ]);
 
-describe('ReplayAggregate Properties', () => {
-  test('determinism across 200 randomized valid event sequences', () => {
-    for (let i = 0; i < 200; i++) {
-      const numEvents = Math.floor(Math.random() * 20) + 1;
-      const events: EventEnvelope[] = Array.from({ length: numEvents }, (_, idx) => ({
-        eventId: `evt-${idx}`,
-        eventType: 'TestEvent' as any,
-        eventVersion: 1,
-        aggregateType: 'TestAggregate' as any,
-        aggregateId: `agg-${i}`,
-        tenantId: 'tenant-1',
-        correlationId: `corr-${i}`,
-        occurredAt: new Date().toISOString(),
-        sequence: idx + 1,
-        payload: {},
-      }));
+const initial = initialWorkflowExecution('e-1', 'tenant-1');
 
-      const initialState: SimpleState = { sequence: 0, count: 0 };
-      const result1 = replayAggregate(events, initialState, applyEvent);
-      const result2 = replayAggregate(events, initialState, applyEvent);
-      
-      assert.deepEqual(result1, result2);
-      assert.equal(result1.count, numEvents);
-      assert.equal(result1.sequence, numEvents);
-    }
-  });
+describe('replay, for any event stream', () => {
+  test('a snapshot at any point plus the events after it equals the full replay', () => {
+    fc.assert(
+      fc.property(stream, fc.nat(), (events, at) => {
+        const sequence = 1 + (at % events.length);
+        const state = replayAggregate(events.slice(0, sequence), initial, applyWorkflowEvent);
+        const snapshot = { aggregateId: 'e-1', sequence, state, createdAt: '' };
 
-  test('order sensitivity: shuffled sequence throws error due to invariant violation', () => {
-    const events: EventEnvelope[] = Array.from({ length: 10 }, (_, idx) => ({
-      eventId: `evt-${idx}`,
-      eventType: 'TestEvent' as any,
-      eventVersion: 1,
-      aggregateType: 'TestAggregate' as any,
-      aggregateId: 'agg-1',
-      tenantId: 'tenant-1',
-      correlationId: 'corr-1',
-      occurredAt: new Date().toISOString(),
-      sequence: idx + 1,
-      payload: {},
-    }));
+        const { finalState, eventsFolded } = loadSnapshotAndReplay(
+          snapshot,
+          events,
+          initial,
+          applyWorkflowEvent,
+        );
 
-    // Swap first two events to break sequence ordering
-    const shuffled = [...events];
-    const temp = shuffled[0];
-    shuffled[0] = shuffled[1];
-    shuffled[1] = temp;
-
-    const initialState: SimpleState = { sequence: 0, count: 0 };
-    
-    assert.throws(
-      () => replayAggregate(shuffled, initialState, applyEvent),
-      /Invalid sequence: 1 <= 2/
+        assert.deepEqual(finalState, replayAggregate(events, initial, applyWorkflowEvent));
+        assert.equal(eventsFolded, events.length - sequence);
+      }),
     );
   });
 
-  test('empty events returns initial state', () => {
-    const initialState: SimpleState = { sequence: 0, count: 0 };
-    const result = replayAggregate([], initialState, applyEvent);
-    assert.deepEqual(result, initialState);
+  test('no events leave the initial state', () => {
+    assert.deepEqual(replayAggregate([], initial, applyWorkflowEvent), initial);
+  });
+});
+
+describe('upcasting, from any stored version and payload', () => {
+  const stored = fc.record({
+    eventVersion: fc.integer({ min: 1, max: currentEventVersion(EventTypes.WorkflowExecutionStarted) }),
+    correlationId: fc.uuid(),
+    payload: fc.record(
+      { assetId: fc.uuid(), priority: fc.constantFrom('NORMAL', 'HIGH', 'CRITICAL') },
+      { requiredKeys: ['assetId'], noNullPrototype: true },
+    ),
   });
 
-  test('single event applies correctly', () => {
-    const initialState: SimpleState = { sequence: 0, count: 0 };
-    const event: EventEnvelope = {
-      eventId: 'evt-1',
-      eventType: 'TestEvent' as any,
-      eventVersion: 1,
-      aggregateType: 'TestAggregate' as any,
-      aggregateId: 'agg-1',
-      tenantId: 'tenant-1',
-      correlationId: 'corr-1',
-      occurredAt: new Date().toISOString(),
-      sequence: 1,
-      payload: {},
-    };
-    const result = replayAggregate([event], initialState, applyEvent);
-    assert.deepEqual(result, { sequence: 1, count: 1 });
-  });
-
-  test('multiple events apply in order', () => {
-    const initialState: SimpleState = { sequence: 0, count: 0 };
-    const events: EventEnvelope[] = [
-      {
-        eventId: 'evt-1',
-        eventType: 'TestEvent' as any,
-        eventVersion: 1,
-        aggregateType: 'TestAggregate' as any,
-        aggregateId: 'agg-1',
-        tenantId: 'tenant-1',
-        correlationId: 'corr-1',
-        occurredAt: new Date().toISOString(),
-        sequence: 1,
-        payload: {},
-      },
-      {
-        eventId: 'evt-2',
-        eventType: 'TestEvent' as any,
-        eventVersion: 1,
-        aggregateType: 'TestAggregate' as any,
-        aggregateId: 'agg-1',
-        tenantId: 'tenant-1',
-        correlationId: 'corr-1',
-        occurredAt: new Date().toISOString(),
-        sequence: 2,
-        payload: {},
-      }
-    ];
-    const result = replayAggregate(events, initialState, applyEvent);
-    assert.deepEqual(result, { sequence: 2, count: 2 });
+  test('reaches the current version, keeps every stored field, and is stable', () => {
+    fc.assert(
+      fc.property(stored, (fields) => {
+        const event = { ...envelope(1, EventTypes.WorkflowExecutionStarted, {}), ...fields };
+        const upcast = upcastEvent(event);
+        assert.equal(upcast.eventVersion, currentEventVersion(event.eventType));
+        assert.deepEqual({ ...upcast.payload, ...event.payload }, upcast.payload);
+        assert.deepEqual(upcastEvent(upcast), upcast);
+      }),
+    );
   });
 });

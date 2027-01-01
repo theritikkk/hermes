@@ -1,7 +1,7 @@
 /**
  * outbox-republisher
  *
- * Triggered on a schedule (EventBridge Scheduler / cron rule).
+ * Runs every 5 minutes (EventBridge schedule rule, see infra/environments/dev).
  * Scans the event store for items with outboxStatus = PENDING that are older
  * than STALE_THRESHOLD_MINUTES (default 5). These are events that were written
  * to DynamoDB but whose SQS/outbox-publisher delivery silently failed.
@@ -32,7 +32,7 @@ const dynamo = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
 });
 const eventBridge = new EventBridgeClient({});
 
-const PAGE_SIZE = 25;
+const MAX_PER_RUN = 200;
 
 export const handler = async (event: ScheduledEvent): Promise<void> => {
   const tableName = process.env.EVENT_STORE_TABLE;
@@ -48,22 +48,32 @@ export const handler = async (event: ScheduledEvent): Promise<void> => {
 
   log.info('scanning for stale outbox events', { cutoff, staleMinutes });
 
-  // Scan for PENDING events older than the cutoff. A GSI on outboxStatus would
-  // be more efficient at scale; a full scan is acceptable for the dev environment
-  // and low-volume cases where this pattern is needed as a safety net.
-  const scanResult = await dynamo.send(new ScanCommand({
-    TableName: tableName,
-    FilterExpression:
-      'itemType = :eventType AND outboxStatus = :pending AND occurredAt < :cutoff',
-    ExpressionAttributeValues: {
-      ':eventType': 'EVENT',
-      ':pending': 'PENDING',
-      ':cutoff': cutoff,
-    },
-    Limit: PAGE_SIZE,
-  }));
+  // A full scan is acceptable at dev volume, where this is only a safety net. A
+  // sparse index on outboxStatus would be the next step at scale.
+  //
+  // The scan has to page: DynamoDB applies the filter after reading a page, so a
+  // page can come back empty while stale events sit further on.
+  const staleItems: Record<string, any>[] = [];
+  let startKey: Record<string, unknown> | undefined;
+  do {
+    const page = await dynamo.send(new ScanCommand({
+      TableName: tableName,
+      FilterExpression:
+        'itemType = :eventType AND outboxStatus = :pending AND occurredAt < :cutoff',
+      ExpressionAttributeValues: {
+        ':eventType': 'EVENT',
+        ':pending': 'PENDING',
+        ':cutoff': cutoff,
+      },
+      ExclusiveStartKey: startKey,
+    }));
+    staleItems.push(...(page.Items ?? []));
+    startKey = page.LastEvaluatedKey;
+  } while (startKey && staleItems.length < MAX_PER_RUN);
 
-  const staleItems = scanResult.Items ?? [];
+  // Oldest first, and leave the rest to the next run rather than risk a timeout.
+  staleItems.sort((x, y) => String(x.occurredAt).localeCompare(String(y.occurredAt)));
+  staleItems.splice(MAX_PER_RUN);
 
   if (staleItems.length === 0) {
     log.info('no stale outbox events found');
@@ -138,7 +148,7 @@ export const handler = async (event: ScheduledEvent): Promise<void> => {
       Timestamp: Date.now(),
       CloudWatchMetrics: [{
         Namespace: 'Hermes/Outbox',
-        Dimensions: [['service']],
+        Dimensions: [[]],
         Metrics: [{ Name: 'RepublishedEventCount', Unit: 'Count' }],
       }],
     },

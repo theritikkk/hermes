@@ -15,29 +15,34 @@ Store domain events in a **DynamoDB single-table** design:
 ```
 PK: AGG#WorkflowExecution#{executionId}
 SK: EVT#{sequence}#{eventId}
-Attributes: eventType, eventVersion, tenantId, correlationId, occurredAt, payload, publishedAt
+Attributes: eventType, eventVersion, tenantId, correlationId, occurredAt, payload, outboxStatus, publishedAt
+
+SK: META                      current version of the aggregate, for the concurrency check
+SK: SNAP#{sequence}           snapshot (ADR-018)
 ```
 
 GSI for tenant-scoped listings:
 
 ```
-GSI1 PK: TENANT#{tenantId}#EXEC
-GSI1 SK: {startedAt}
+GSI1 PK: TENANT#{tenantId}#{aggregateType}
+GSI1 SK: {occurredAt}
 ```
 
-Optimistic concurrency via conditional put on `sequence` (expected version).
+Optimistic concurrency through a condition on the version in the `META` item, in the same transaction (ADR-015).
+
+The table also holds daily upload counters (`QUOTA#{tenantId}#{userId}` / `UPLOADS#{date}`) and dead letters (`DLQ#{queue}` / `MSG#{id}`), which expire on their own.
 
 ## Consequences
 
 **Positive**
 
 - On-demand scaling matches serverless burst pattern.
-- Native DynamoDB Streams can trigger projections (Phase 2 option).
-- Single-digit-ms reads for aggregate replay.
+- The table's own stream feeds the outbox (ADR-016).
+- Replay of an aggregate is one query on one partition.
 
 **Negative**
 
-- No cross-aggregate transactions  sagas use choreography + compensating events.
+- A transaction covers at most 100 items, so work that spans steps uses compensation (ADR-019).
 - Event payload size limits (400KB item)  large outputs go to S3, event stores reference.
 - Query patterns beyond designed GSIs require new GSIs or scan (avoid scans).
 

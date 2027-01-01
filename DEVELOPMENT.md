@@ -4,49 +4,40 @@ Welcome to the Hermes Developer Guide! This document explains how the request fl
 
 ---
 
-## Request & Event Flow Diagram
+## Run Hermes on Your Machine
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Client as API Client / User
-    participant GW as API Gateway (HTTP API + JWT)
-    participant CmdAPI as Command API Lambda
-    participant EventStore as DynamoDB Event Store
-    participant Outbox as Outbox Publisher (SQS)
-    participant Bus as EventBridge (hermes-events)
-    participant SFN as Step Functions Orchestrator
-    participant Worker as Activity Worker Lambdas
-    participant Proj as Execution Projection Lambda
-    participant ReadModel as DynamoDB Read Model
-    participant QueryAPI as Query API Lambda
-
-    Client->>GW: POST /assets (x-tenant-id, JWT bearer)
-    GW->>CmdAPI: Route request with claims
-    Note over CmdAPI: Extract AuthContext & Enforce RBAC/Tenant Isolation
-    CmdAPI->>EventStore: TransactWrite (AssetRegistered + WorkflowExecutionStarted)
-    CmdAPI-->>Client: HTTP 202 Accepted (executionId)
-    
-    EventStore->>Outbox: SQS Stream Trigger
-    Outbox->>Bus: PutEvents to EventBridge
-    
-    Bus->>SFN: Trigger State Machine (document-pipeline-v1)
-    loop Workflow Steps (Validate -> OCR -> Classify)
-        SFN->>Worker: Invoke worker function
-        Worker-->>SFN: Return step status
-        Worker->>GW: POST /step-results
-        GW->>CmdAPI: RecordStepResult
-        CmdAPI->>EventStore: Append StepCompleted event
-    end
-    
-    Bus->>Proj: Consume WorkflowExecutionCompleted event
-    Proj->>ReadModel: Update execution-read-model state
-    
-    Client->>GW: GET /executions/{executionId}
-    GW->>QueryAPI: Fetch execution state
-    QueryAPI->>ReadModel: GetItem (TENANT#<id>, EXEC#<id>)
-    QueryAPI-->>Client: HTTP 200 OK (execution state)
+```bash
+npm install && npm run build
+docker run --rm -d -p 5000:5000 motoserver/moto:5.2.7
+npm run local
 ```
+
+Open the printed address and sign in with the printed demo account. The pages, the Lambda handlers, the workflow template and the outbox are the real ones. AWS itself is replaced:
+
+| AWS | Locally |
+|---|---|
+| Cognito, S3, DynamoDB, SQS, EventBridge | [moto](https://github.com/getmoto/moto) |
+| Step Functions | `scripts/local/state-machine.ts`, which runs `workflows/templates/document-pipeline-v1.json` |
+| EventBridge rules, stream and pipe | `scripts/local/platform.ts` |
+| Textract | `scripts/local/sample-textract.ts`: **a fixed sample invoice for every image and PDF**. Text files are really read |
+
+Data lives in moto's memory and is gone when it stops. `MOTO_URL` and `PORT` change the addresses.
+
+---
+
+## Request & Event Flow
+
+A command (`POST /assets`) writes its events in one transaction and returns. The event store's stream carries them through a pipe, a queue and `outbox-publisher` to EventBridge, which starts Step Functions and the projections. Each worker appends its own result to the event store, and that event takes the same way. Diagrams: [`ARCHITECTURE.md`](ARCHITECTURE.md).
+
+### Where to change what
+
+| I want to | Look at |
+|---|---|
+| add or change a command | `shared/command-handlers`, then the route in `services/command-api` and `infra/environments/dev/main.tf` |
+| add a step | a worker in `services/activity-workers` that uses `runActivity`, `workflows/templates/document-pipeline-v1.json`, `shared/domain/src/workflow-definitions.ts`, Terraform, and the two lists in `scripts/bundle-lambdas.sh` and `scripts/deploy-lambdas.sh` |
+| recognise another type of document | `services/activity-workers/classify-worker/src/classifier.ts` |
+| change an event | [`docs/SCHEMA_VERSIONING.md`](docs/SCHEMA_VERSIONING.md) |
+| show something new on the page | the projection that stores it, `services/query-api`, `web/app` |
 
 ---
 
@@ -58,15 +49,13 @@ Hermes includes a developer shortcut script for local tasks:
 ./scripts/dev.sh
 ```
 
-> **Note:** Option 1 below runs `npm test` only — it does **not** run `npm run build` first, and it does not cover the Java or Python suites. For a first-time run, or after pulling changes to `shared/*`, run `npm run build` manually before using this option. See [`TESTING.md`](TESTING.md) for the complete testing guide.
-
 ### Script Options
 
-1. **`1` — Run Unit Tests**: Executes `npm test` (TypeScript workspaces only) across all monorepo workspaces.
+1. **`1` — Run Unit Tests**: Builds and runs `npm test` across the TypeScript workspaces. Java, Python and integration tests: [`TESTING.md`](TESTING.md).
 2. **`2` — Build & Bundle**: Compiles TypeScript and packages Lambda zips in `infra/.build/`.
 3. **`3` — Deploy to AWS**: Uploads zip archives to AWS Lambda in `ap-south-1`.
-4. **`4` — Run Smoke Test**: Executes the 8-layer critical path smoke test against live AWS infrastructure.
-5. **`5` — Tail CloudWatch Logs**: Streams logs for `command-api`, `execution-projection`, or workers.
+4. **`4` — Run Smoke Test**: Runs `scripts/smoke-test.sh` against the deployed environment. Needs `AUTH_TOKEN`.
+5. **`5` — Tail CloudWatch Logs**: Streams the log of `command-api`.
 
 ---
 
@@ -88,11 +77,15 @@ aws dynamodb query \
 
 ### Manually Testing Security Boundaries
 ```bash
-# Tenant Isolation Violation Test
-curl -i -X POST "https://<api-id>.execute-api.ap-south-1.amazonaws.com/assets" \
-  -H "Content-Type: application/json" \
-  -H "x-tenant-id: tenant-alpha" \
-  -H "x-role: User" \
+export BASE_URL=$(cd infra/environments/dev && terraform output -raw api_invoke_url)
+export AUTH_TOKEN=$(./scripts/get-token.sh)     # a user who is not in the group Admin
+
+# Without a token: HTTP 401
+curl -i "${BASE_URL%/}/executions"
+
+# Another tenant's data: HTTP 403 (TenantIsolationError)
+curl -i -X POST "${BASE_URL%/}/assets" \
+  -H "Authorization: Bearer $AUTH_TOKEN" -H "Content-Type: application/json" \
   -d '{"s3Key":"test.pdf","tenantId":"tenant-beta"}'
 ```
-Expected output: `HTTP 403 Forbidden` (`TenantIsolationError`).
+Headers such as `x-tenant-id` and `x-role` are ignored by deployed functions.

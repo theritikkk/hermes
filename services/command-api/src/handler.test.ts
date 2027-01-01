@@ -1,10 +1,10 @@
 import { test, describe, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { APIGatewayProxyEventV2 } from 'aws-lambda';
-import { DynamoEventStore, EventBridgePublisher } from '@hermes/event-store';
+import { ConcurrencyError, DynamoEventStore } from '@hermes/event-store';
 
 process.env.EVENT_STORE_TABLE = 'test-event-store-table';
-process.env.EVENT_BUS_NAME = 'test-event-bus';
+process.env.ALLOW_HEADER_AUTH = 'true';
 
 import { handler } from './handler';
 
@@ -46,20 +46,10 @@ function createEvent(
 describe('Command API Handler', () => {
   beforeEach(() => {
     mock.restoreAll();
-    mock.method(DynamoEventStore.prototype, 'loadStream', async () => []);
-    mock.method(DynamoEventStore.prototype, 'append', async (input: any) => ({
-      eventId: 'evt-123',
-      eventType: input.eventType,
-      eventVersion: 1,
-      aggregateType: input.aggregateType,
-      aggregateId: input.aggregateId,
-      tenantId: input.tenantId,
-      correlationId: input.correlationId,
-      occurredAt: new Date().toISOString(),
-      sequence: 1,
-      payload: input.payload,
-    }));
-    mock.method(EventBridgePublisher.prototype, 'publish', async () => {});
+    mock.method(DynamoEventStore.prototype, 'loadAggregate', async (_t: any, _id: any, initial: any) => initial);
+    mock.method(DynamoEventStore.prototype, 'appendAll', async (inputs: any[]) =>
+      inputs.map((input) => ({ ...input, eventId: 'evt-123', sequence: input.expectedVersion + 1 })),
+    );
   });
 
   describe('Routing', () => {
@@ -177,7 +167,7 @@ describe('Command API Handler', () => {
       const event = createEvent(
         'POST',
         '/assets',
-        { s3Key: 'file.txt' },
+        { assetId: 'a1', s3Key: 'uploads/tenant-test/a1/file.pdf' },
         { 'x-role': 'User', 'x-tenant-id': 'tenant-test' }
       );
       const result = (await handler(event)) as { statusCode: number; body?: string };
@@ -271,8 +261,8 @@ describe('Command API Handler', () => {
   describe('Error Handling', () => {
     test('event store failure returns 500', async () => {
       mock.restoreAll();
-      mock.method(DynamoEventStore.prototype, 'loadStream', async () => []);
-      mock.method(DynamoEventStore.prototype, 'append', async () => {
+      mock.method(DynamoEventStore.prototype, 'loadAggregate', async (_t: any, _id: any, initial: any) => initial);
+      mock.method(DynamoEventStore.prototype, 'appendAll', async () => {
         throw new Error('DynamoDB Connection Failure');
       });
 
@@ -281,6 +271,34 @@ describe('Command API Handler', () => {
       assert.equal(result.statusCode, 500);
       const body = JSON.parse(result.body!);
       assert.equal(body.error, 'internal error');
+    });
+
+    test('a write race that outlasts the retries returns 409', async () => {
+      mock.method(DynamoEventStore.prototype, 'appendAll', async () => {
+        throw new ConcurrencyError('Asset', 'a-1');
+      });
+      const result = (await handler(createEvent('POST', '/assets', { s3Key: 'file.txt' }))) as {
+        statusCode: number;
+      };
+      assert.equal(result.statusCode, 409);
+    });
+
+    test('a body that is not JSON returns 400', async () => {
+      const event = { ...createEvent('POST', '/assets'), body: '{not json' };
+      const result = (await handler(event)) as { statusCode: number };
+      assert.equal(result.statusCode, 400);
+    });
+
+    test('headers are not trusted unless ALLOW_HEADER_AUTH is set', async () => {
+      delete process.env.ALLOW_HEADER_AUTH;
+      try {
+        const result = (await handler(createEvent('POST', '/assets', { s3Key: 'file.txt' }))) as {
+          statusCode: number;
+        };
+        assert.equal(result.statusCode, 401);
+      } finally {
+        process.env.ALLOW_HEADER_AUTH = 'true';
+      }
     });
   });
 });

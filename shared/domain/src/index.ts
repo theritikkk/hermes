@@ -24,14 +24,21 @@ export interface AssetRegisteredPayload {
   contentType: string;
   workflowName: string;
   workflowVersion: number;
+  /** Execution started by this registration. Lets a retried request return the same id. */
+  executionId?: string;
 }
 
+export type ExecutionPriority = 'NORMAL' | 'HIGH' | 'CRITICAL';
+
+/** Current shape (v3). Older stored versions are upcast on read, see @hermes/event-store. */
 export interface WorkflowExecutionStartedPayload {
   executionId: string;
   workflowName: string;
   workflowVersion: number;
   assetId: string;
   s3Key: string;
+  priority: ExecutionPriority;
+  correlationGroupId: string;
 }
 
 export interface StepScheduledPayload {
@@ -55,6 +62,7 @@ export interface StepFailedPayload {
 
 export interface WorkflowExecutionCompletedPayload {
   executionId: string;
+  workflowName?: string;
   output?: Record<string, unknown>;
 }
 
@@ -62,6 +70,7 @@ export interface WorkflowExecutionFailedPayload {
   executionId: string;
   reason: string;
   failedStep?: string;
+  workflowName?: string;
 }
 
 export interface WorkflowExecutionReplayStartedPayload {
@@ -77,7 +86,17 @@ export interface WorkflowExecutionReplayStartedPayload {
 export interface CompensationTriggeredPayload {
   executionId: string;
   stepName: string;
+  action: string;
   reason: string;
+}
+
+export interface CompensationCompletedPayload {
+  executionId: string;
+  stepName: string;
+  action: string;
+  /** Steps still waiting to be compensated. 0 means the rollback is finished. */
+  remaining: number;
+  result?: Record<string, unknown>;
 }
 
 export interface RetryScheduledPayload {
@@ -141,6 +160,7 @@ export type DomainEvent =
   | EventEnvelope<WorkflowExecutionFailedPayload>
   | EventEnvelope<WorkflowExecutionReplayStartedPayload>
   | EventEnvelope<CompensationTriggeredPayload>
+  | EventEnvelope<CompensationCompletedPayload>
   | EventEnvelope<RetryScheduledPayload>
   | EventEnvelope<SnapshotCreatedPayload>
   | EventEnvelope<WebhookDeliveredPayload>
@@ -159,6 +179,7 @@ export const EventTypes = {
   WorkflowExecutionFailed: 'WorkflowExecutionFailed',
   WorkflowExecutionReplayStarted: 'WorkflowExecutionReplayStarted',
   CompensationTriggered: 'CompensationTriggered',
+  CompensationCompleted: 'CompensationCompleted',
   RetryScheduled: 'RetryScheduled',
   SnapshotCreated: 'SnapshotCreated',
   WebhookDelivered: 'WebhookDelivered',
@@ -177,6 +198,8 @@ export interface RegisterAssetCommand {
   workflowName?: string;
   workflowVersion?: number;
   clientRequestId?: string;
+  /** Cognito user id of the caller, for the audit trail. */
+  requestedBy?: string;
 }
 
 export interface RecordStepResultCommand {
@@ -190,7 +213,39 @@ export interface RecordStepResultCommand {
   retryable?: boolean;
 }
 
-export type Command = RegisterAssetCommand | RecordStepResultCommand;
+/** The orchestrator gave up on the execution (retries exhausted). */
+export interface FailExecutionCommand {
+  commandType: 'FailExecution';
+  tenantId: string;
+  executionId: string;
+  reason: string;
+}
+
+/** Roll back one completed step of a failed execution. */
+export interface CompensateStepCommand {
+  commandType: 'CompensateStep';
+  tenantId: string;
+  executionId: string;
+  stepName: string;
+}
+
+/** Process a finished execution's document again, as a new execution linked to it. */
+export interface ReplayExecutionCommand {
+  commandType: 'ReplayExecution';
+  tenantId: string;
+  executionId: string;
+  /** Defaults to the step that failed, or to the first step. */
+  fromStep?: string;
+  reason?: string;
+  requestedBy?: string;
+}
+
+export type Command =
+  | RegisterAssetCommand
+  | RecordStepResultCommand
+  | FailExecutionCommand
+  | CompensateStepCommand
+  | ReplayExecutionCommand;
 
 export type ExecutionStatus =
   | 'PENDING'
@@ -208,6 +263,7 @@ export interface StepState {
   error?: string;
   completedAt?: string;
   nextAttemptAt?: string;
+  sequence?: number;
 }
 
 export interface WorkflowExecutionAggregate {
@@ -216,8 +272,12 @@ export interface WorkflowExecutionAggregate {
   workflowName: string;
   workflowVersion: number;
   assetId: string;
+  s3Key: string;
   status: ExecutionStatus;
   steps: Record<string, StepState>;
+  /** Step names in the order they completed. Compensation walks this backwards. */
+  completedStepOrder: string[];
+  compensation: { triggered: string[]; completed: string[] };
   version: number;
 }
 
@@ -229,6 +289,7 @@ export interface AssetAggregate {
   workflowName: string;
   workflowVersion: number;
   registered: boolean;
+  executionId?: string;
   version: number;
 }
 
@@ -270,6 +331,31 @@ export class RBACError extends Error {
   }
 }
 
+export class UnauthenticatedError extends Error {
+  constructor(message = 'authentication required') {
+    super(message);
+    this.name = 'UnauthenticatedError';
+  }
+}
+
+/**
+ * API Gateway HTTP APIs flatten array claims into one string, so a user in two
+ * Cognito groups arrives as "[Admin User]". ID tokens decoded elsewhere give a
+ * real array. Accept both.
+ */
+function parseRoles(raw: unknown): Role[] {
+  if (Array.isArray(raw)) return raw.map(String) as Role[];
+  if (typeof raw !== 'string') return ['User'];
+  const roles = raw.replace(/^\[|\]$/g, '').split(/[\s,]+/).filter(Boolean);
+  return roles.length > 0 ? (roles as Role[]) : ['User'];
+}
+
+/**
+ * Builds the caller's identity from the JWT claims that API Gateway verified.
+ *
+ * Header-based identity (x-tenant-id / x-role) is spoofable and exists only for
+ * local runs. It is ignored unless ALLOW_HEADER_AUTH=true.
+ */
 export function extractAuthContext(event: any): AuthContext {
   const claims = event.requestContext?.authorizer?.jwt?.claims;
 
@@ -278,7 +364,7 @@ export function extractAuthContext(event: any): AuthContext {
       claims['custom:tenantId'] ??
       claims['custom:tenant_id'] ??
       claims['tenantId'] ??
-      DEFAULT_TENANT_ID
+      '' // enforceTenantIsolation rejects a token without a tenant (ADR-017)
     ) as string;
 
     const userId = (
@@ -287,22 +373,22 @@ export function extractAuthContext(event: any): AuthContext {
       'anonymous'
     ) as string;
 
-    const rawGroups = claims['cognito:groups'] ?? claims['roles'] ?? claims['custom:role'];
-    const roles: Role[] = Array.isArray(rawGroups)
-      ? (rawGroups.map(String) as Role[])
-      : typeof rawGroups === 'string'
-      ? ([rawGroups] as Role[])
-      : ['User'];
+    // Only from groups, which an administrator assigns. A user may be able to
+    // change an attribute such as custom:role.
+    const roles = parseRoles(claims['cognito:groups']);
 
     return { tenantId, userId, roles, isAuthenticated: true };
   }
 
-  // Fallback for unauthenticated / header-based dev access
+  if (process.env.ALLOW_HEADER_AUTH !== 'true') {
+    throw new UnauthenticatedError();
+  }
+
   const headerTenant = event.headers?.['x-tenant-id'] || event.headers?.['X-Tenant-ID'];
   const headerRole = event.headers?.['x-role'] || event.headers?.['X-Role'];
   const roles: Role[] = headerRole
     ? [headerRole as Role]
-    : ['Admin', 'User', 'Service'];
+    : ['User'];
 
   return {
     tenantId: headerTenant || DEFAULT_TENANT_ID,
@@ -325,6 +411,10 @@ export function enforceTenantIsolation(auth: AuthContext, requestedTenantId?: st
     );
   }
 
+  if (!auth.tenantId) {
+    throw new TenantIsolationError('TenantIsolationError: token has no custom:tenantId claim');
+  }
+
   return auth.tenantId;
 }
 
@@ -338,3 +428,7 @@ export function enforceRBAC(auth: AuthContext, requiredRole: Role): void {
     );
   }
 }
+
+export * from './artifacts';
+export * from './aggregates';
+export * from './workflow-definitions';

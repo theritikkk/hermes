@@ -1,4 +1,4 @@
-import { test, describe } from 'node:test';
+import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   extractAuthContext,
@@ -6,6 +6,7 @@ import {
   enforceRBAC,
   TenantIsolationError,
   RBACError,
+  UnauthenticatedError,
   aggregatePk,
   eventSk,
   idempotencyKey,
@@ -39,12 +40,13 @@ describe('Auth & RBAC tests', () => {
       assert.deepEqual(auth.roles, ['Admin', 'User']);
     });
 
-    test('4. JWT claims with custom:role string -> single-item roles array', () => {
-      const event = {
-        requestContext: { authorizer: { jwt: { claims: { 'custom:role': 'Service' } } } },
-      };
-      const auth = extractAuthContext(event);
-      assert.deepEqual(auth.roles, ['Service']);
+    test('4. roles come only from groups, never from an attribute of the user', () => {
+      for (const claim of ['custom:role', 'role', 'roles']) {
+        const event = {
+          requestContext: { authorizer: { jwt: { claims: { [claim]: 'Admin' } } } },
+        };
+        assert.deepEqual(extractAuthContext(event).roles, ['User'], claim);
+      }
     });
 
     test('5. JWT claims with no groups/roles -> defaults to User', () => {
@@ -61,6 +63,38 @@ describe('Auth & RBAC tests', () => {
       };
       const auth = extractAuthContext(event);
       assert.equal(auth.userId, 'user-123');
+    });
+
+    test('groups flattened by API Gateway into "[Admin User]" -> separate roles', () => {
+      const withGroups = (groups: string) =>
+        extractAuthContext({
+          requestContext: { authorizer: { jwt: { claims: { 'cognito:groups': groups } } } },
+        }).roles;
+      assert.deepEqual(withGroups('[Admin User]'), ['Admin', 'User']);
+      assert.deepEqual(withGroups('[Admin]'), ['Admin']);
+      assert.deepEqual(withGroups('[]'), ['User']);
+    });
+
+    test('a token without a tenant claim is rejected, not put in the default tenant', () => {
+      const auth = extractAuthContext({
+        requestContext: { authorizer: { jwt: { claims: { sub: 'user-1' } } } },
+      });
+      assert.throws(() => enforceTenantIsolation(auth), TenantIsolationError);
+      assert.throws(() => enforceTenantIsolation(auth, 'tenant-1'), TenantIsolationError);
+    });
+
+    test('no JWT claims -> rejected, whatever the headers say', () => {
+      const event = { headers: { 'x-tenant-id': 'tenant-1', 'x-role': 'Admin' } };
+      assert.throws(() => extractAuthContext(event), UnauthenticatedError);
+    });
+  });
+
+  describe('extractAuthContext with ALLOW_HEADER_AUTH=true (local runs only)', () => {
+    beforeEach(() => {
+      process.env.ALLOW_HEADER_AUTH = 'true';
+    });
+    afterEach(() => {
+      delete process.env.ALLOW_HEADER_AUTH;
     });
 
     test('7. No JWT claims, x-tenant-id header -> uses header tenant, isAuthenticated=false', () => {
@@ -82,7 +116,7 @@ describe('Auth & RBAC tests', () => {
       const auth = extractAuthContext(event);
       assert.equal(auth.tenantId, DEFAULT_TENANT_ID);
       assert.equal(auth.userId, 'dev-user');
-      assert.deepEqual(auth.roles, ['Admin', 'User', 'Service']);
+      assert.deepEqual(auth.roles, ['User']);
       assert.equal(auth.isAuthenticated, false);
     });
   });

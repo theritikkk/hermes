@@ -54,3 +54,5 @@ __pycache__/
 PORTFOLIO_LAUNCH_GUIDE.md
 INTERVIEW_GUIDE.md
 SCREENSHOTS_INSTRUCTIONS.md
+# Terraform values of one deployment, such as the alert address
+*.tfvars

@@ -1,4 +1,4 @@
-import { test, describe } from 'node:test';
+import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   aggregatePk,
@@ -32,7 +32,9 @@ describe('Domain Utility Functions & Key Generators', () => {
     assert.equal(idempotencyKey('exec-200', 'ocr'), 'exec-200#ocr');
   });
 
-  test('EventTypes constants contain all 12 domain event types', () => {
+  test('EventTypes constants match their names, all 17 of them', () => {
+    assert.equal(Object.keys(EventTypes).length, 17);
+    for (const [key, value] of Object.entries(EventTypes)) assert.equal(key, value);
     assert.equal(EventTypes.AssetRegistered, 'AssetRegistered');
     assert.equal(EventTypes.WorkflowExecutionStarted, 'WorkflowExecutionStarted');
     assert.equal(EventTypes.StepCompleted, 'StepCompleted');
@@ -49,6 +51,10 @@ describe('Domain Utility Functions & Key Generators', () => {
 });
 
 describe('Phase 7 AuthContext & JWT Claim Extraction', () => {
+  afterEach(() => {
+    delete process.env.ALLOW_HEADER_AUTH;
+  });
+
   test('extracts JWT claims when present in APIGateway HTTP event', () => {
     const mockEvent = {
       requestContext: {
@@ -93,6 +99,7 @@ describe('Phase 7 AuthContext & JWT Claim Extraction', () => {
   });
 
   test('falls back to header values or default tenant when unauthenticated in dev mode', () => {
+    process.env.ALLOW_HEADER_AUTH = 'true';
     const mockEvent = {
       headers: {
         'x-tenant-id': 'tenant-test',
@@ -107,11 +114,12 @@ describe('Phase 7 AuthContext & JWT Claim Extraction', () => {
   });
 
   test('uses DEFAULT_TENANT_ID when no headers or claims are supplied', () => {
+    process.env.ALLOW_HEADER_AUTH = 'true';
     const mockEvent = {};
     const auth = extractAuthContext(mockEvent);
     assert.equal(auth.tenantId, DEFAULT_TENANT_ID);
     assert.equal(auth.userId, 'dev-user');
-    assert.deepEqual(auth.roles, ['Admin', 'User', 'Service']);
+    assert.deepEqual(auth.roles, ['User']);
   });
 });
 

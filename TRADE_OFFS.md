@@ -27,16 +27,16 @@ A senior engineering candidate must demonstrate deep awareness of the trade-offs
 | Aspect | Evaluation |
 |---|---|
 | **Pros** | Unlimited horizontal scaling, zero connection pool exhaustion under Lambda bursts, $O(1)$ key lookups, native CDC via DynamoDB Streams, 99.999% availability. |
-| **Cons** | 400 KB item size limit, 4 MB transaction request size limit (`TransactWriteItems`), complex GSI modeling requirements, vendor lock-in. |
+| **Cons** | 400 KB item size limit, transactions of at most 100 items and 4 MB that cost twice the write units, GSI modelling, vendor lock-in. |
 
 ---
 
-## 4. Transactional Outbox Pattern (DynamoDB Streams → SQS → Lambda)
+## 4. Transactional Outbox Pattern (DynamoDB Streams → EventBridge Pipe → SQS → Lambda)
 
 | Aspect | Evaluation |
 |---|---|
 | **Pros** | Eliminates dual-write data loss risk, guarantees at-least-once delivery, decouples API ingestion from downstream event broker availability. |
-| **Cons** | Asynchronous event delivery latency (~50ms delay), event consumers must implement idempotency guards to handle potential duplicate messages. |
+| **Cons** | Events arrive later than with a direct call (target: published within 1 second, not yet measured), event consumers must implement idempotency guards to handle potential duplicate messages. |
 
 ---
 
@@ -45,7 +45,7 @@ A senior engineering candidate must demonstrate deep awareness of the trade-offs
 | Aspect | Evaluation |
 |---|---|
 | **Pros** | Completely isolates write workload (event store) from read queries, enables independent scaling, supports fast specialized read models and full-text search. |
-| **Cons** | Eventual consistency window between event publication and read model projection update (typically < 200ms), increased operational codebase complexity. |
+| **Cons** | A read model can be behind for a moment (target: under 500 ms, not yet measured), so the web page keeps asking until the result is there. Increased operational codebase complexity. |
 
 ---
 
@@ -53,8 +53,8 @@ A senior engineering candidate must demonstrate deep awareness of the trade-offs
 
 | Aspect | Evaluation |
 |---|---|
-| **Pros** | Edge-level DDoS rate limiting, managed vulnerability rulesets, zero application code overhead for signature verification, standardized OAuth2/JWT claims. |
-| **Cons** | Additional per-request latency overhead (~5–10ms), cost per Web ACL rule, testing setup complexity for automated CI scripts requiring mock claim headers. |
+| **Pros** | Signature checks without application code, standard JWT claims, free for the first 10,000 monthly users. WAF adds rate limits per IP and managed rules at the edge. |
+| **Cons** | WAF has a fixed monthly price, about $7 here, which is more than everything else together at beta size. That is why it is off until public sign-up. Scripts need a real token (`scripts/get-token.sh`). |
 
 ---
 
@@ -62,5 +62,5 @@ A senior engineering candidate must demonstrate deep awareness of the trade-offs
 
 | Aspect | Evaluation |
 |---|---|
-| **Pros** | Zero external test framework dependencies, lightning-fast execution speed (< 1.2s for full suite), native ESM and TypeScript support via `tsx`. |
-| **Cons** | Requires Node.js >= 20.0, fewer third-party ecosystem plugins compared to mature frameworks like Jest or Vitest. |
+| **Pros** | No test framework to maintain, 314 unit tests in about 6 seconds, TypeScript through `tsx`. `fast-check` is the one addition, for property-based tests. |
+| **Cons** | Requires Node.js 20 or newer, fewer third-party ecosystem plugins compared to mature frameworks like Jest or Vitest. |

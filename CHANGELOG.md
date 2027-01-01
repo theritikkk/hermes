@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased] - Private Beta
+
+### Added
+- **Web pages** (`web/app`, CloudFront): sign in, upload, results, text, CSV download, "Try again".
+- **Uploads** (`POST /uploads`): presigned S3 forms limited to one file, its size and type, with a daily limit per user.
+- **Real processing**: `ocr-worker` reads documents with Amazon Textract, `classify-worker` recognises the type with keyword rules, the new `extract-worker` reads the fields of invoices and receipts, and `validate-worker` rejects damaged, oversized and unsupported files.
+- **Replay** (`POST /executions/{id}/replay`): a new, linked execution that takes over the results of earlier steps.
+- **Saga compensation**: `saga-compensator` rolls back the finished steps of a failed execution.
+- **Dead-letter API** (`/dlq`, group `Admin`): list, send again, discard with a reason.
+- `GET /executions` and `GET /executions/{id}/text`.
+- `npm run local`: the whole product on one machine, without AWS. `npm run test:integration`: 24 tests against DynamoDB Local and moto.
+- Spending alert that counts usage paid by credits. `scripts/invite-user.sh`, `scripts/get-token.sh`.
+- `requestedBy` in the events, for the audit trail.
+
+### Changed
+- **Outbox**: all events of a command are written in one transaction and published only through the table's stream (EventBridge Pipe, SQS, `outbox-publisher`). Before, `command-api` published directly.
+- **Sign-in is required** on every route. Identity headers are ignored. The tenant comes only from the token.
+- Events are upcast to the current version whenever they are read. Commands start from snapshots.
+- `replay-service` (Java) reads the keys and events that the platform writes. It answers questions about past states and no longer claims to start replays.
+- OpenSearch and AWS WAF are off by default (`enable_opensearch`, `enable_waf`), because both have a fixed monthly price.
+- Metrics have no tenant labels any more. Every label combination was billed as a metric, and the dashboard showed none of them.
+- The Lambda functions and CI use Node.js 22. AWS no longer supports Node.js 20.
+- `deploy-dev.yml` is started by hand. A merge to `main` no longer deploys.
+- CI also runs the integration, Java and Python tests and loads every bundle.
+- The SDK and the CLI call the endpoints that exist. The configuration is now `apiUrl` and `idToken`.
+
+### Fixed
+- `npm test` failed on Node 20, which the test pattern did not support, and left out the SDK.
+- `scripts/bundle-lambdas.sh` failed on a fresh copy, and the first `terraform apply` missed `placeholder.zip`.
+- Webhooks for a tenant without a secret were signed with a default one. They are not sent now.
+- Users could change their own `custom:role` attribute through Cognito, and it counted as their role. The attribute is locked, and roles come only from groups.
+- The Java services could not start on Java 25, the version they are built for. They use Spring Boot 3.5 now.
+- The dashboard's 4xx and 5xx graphs asked for metrics that do not exist.
+- A PDF or photo in an AWS account without Textract (free plan) fails at once with a readable reason, not after 4 tries.
+- An execution could show `COMPLETED` a minute late, when two events of one tenant met in the same row (INC-2026-05).
+
+---
+
 ## [v1.0.0] - 2026-08-11 — Initial Production-Inspired Release
 
 ### Summary
@@ -14,7 +52,7 @@ Initial release of Hermes: a production-inspired serverless workflow orchestrati
 
 ### Added
 - **Core Platform (`@hermes/domain`, `@hermes/event-store`, `@hermes/command-handlers`)**:
-  - Append-only event store on DynamoDB with 12 domain event types.
+  - Append-only event store on DynamoDB.
   - Transactional Outbox pattern using DynamoDB Streams, SQS buffer, and `outbox-publisher` Lambda.
   - Step Functions process manager integration (`document-pipeline-v1`, `document-pipeline-v2`, `approval-flow-v1`, `batch-etl-v1`).
   - Aggregate snapshotting mechanism (`snapshot-trigger`).

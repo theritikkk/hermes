@@ -7,6 +7,12 @@ variable "tags" {
   default = {}
 }
 
+variable "upload_origins" {
+  type        = list(string)
+  default     = []
+  description = "Web origins whose pages may upload to this bucket with a presigned POST"
+}
+
 resource "aws_s3_bucket" "this" {
   bucket = var.name
 
@@ -54,6 +60,18 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
     noncurrent_version_expiration {
       noncurrent_days = 180
     }
+  }
+}
+
+resource "aws_s3_bucket_cors_configuration" "this" {
+  count  = length(var.upload_origins) > 0 ? 1 : 0
+  bucket = aws_s3_bucket.this.id
+
+  cors_rule {
+    allowed_methods = ["POST"]
+    allowed_origins = var.upload_origins
+    allowed_headers = ["*"]
+    max_age_seconds = 3600
   }
 }
 

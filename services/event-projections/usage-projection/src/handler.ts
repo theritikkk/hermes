@@ -18,11 +18,15 @@
  *   - snapshotsCreated    (on SnapshotCreated)
  *   - webhooksDelivered   (on WebhookDelivered)
  *   - notificationsSent   (on NotificationSent)
+ *
+ * Each increment commits together with a marker row for its eventId, so an event
+ * that is redelivered or replayed is counted once.
  */
 import type { EventBridgeEvent } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { EventTypes } from '@hermes/domain';
+import { retryOnConflict } from '@hermes/event-store';
 import { createLogger } from '@hermes/observability';
 
 const dynamo = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
@@ -36,6 +40,16 @@ interface IntegrationEvent {
   correlationId: string;
   occurredAt: string;
   payload: Record<string, unknown>;
+}
+
+/** Longer than the 90 days the EventBridge archive keeps events for replay. */
+const MARKER_TTL_SECONDS = 120 * 24 * 60 * 60;
+
+function alreadyCounted(err: unknown): boolean {
+  if (!(err instanceof Error) || err.name !== 'TransactionCanceledException') return false;
+  const [marker] =
+    (err as Error & { CancellationReasons?: { Code?: string }[] }).CancellationReasons ?? [];
+  return marker?.Code === 'ConditionalCheckFailed';
 }
 
 function monthKey(isoDate: string): string {
@@ -75,31 +89,52 @@ export const handler = async (
   });
 
   const field = counterField(detail.eventType);
-  if (!field) {
-    // Event type not relevant to usage counters
-    return;
-  }
+  // A step that a replay took over did not run, so it is not usage.
+  if (!field || detail.payload.reusedFrom) return;
 
   const month = monthKey(detail.occurredAt);
   const pk = `USAGE#${detail.tenantId}`;
   const sk = `MONTH#${month}`;
 
-  await dynamo.send(new UpdateCommand({
-    TableName: tableName,
-    Key: { PK: pk, SK: sk },
-    UpdateExpression:
-      'ADD #counter :one SET tenantId = :tenantId, #month = :month, updatedAt = :now',
-    ExpressionAttributeNames: {
-      '#counter': field,
-      '#month': 'month',
-    },
-    ExpressionAttributeValues: {
-      ':one': 1,
-      ':tenantId': detail.tenantId,
-      ':month': month,
-      ':now': new Date().toISOString(),
-    },
-  }));
+  try {
+    await retryOnConflict(() => dynamo.send(new TransactWriteCommand({
+      TransactItems: [
+        {
+          Put: {
+            TableName: tableName,
+            Item: {
+              PK: `USAGE_EVENT#${detail.eventId}`,
+              SK: 'COUNTED',
+              expiresAt: Math.floor(Date.now() / 1000) + MARKER_TTL_SECONDS,
+            },
+            ConditionExpression: 'attribute_not_exists(PK)',
+          },
+        },
+        {
+          Update: {
+            TableName: tableName,
+            Key: { PK: pk, SK: sk },
+            UpdateExpression:
+              'ADD #counter :one SET tenantId = :tenantId, #month = :month, updatedAt = :now',
+            ExpressionAttributeNames: {
+              '#counter': field,
+              '#month': 'month',
+            },
+            ExpressionAttributeValues: {
+              ':one': 1,
+              ':tenantId': detail.tenantId,
+              ':month': month,
+              ':now': new Date().toISOString(),
+            },
+          },
+        },
+      ],
+    })));
+  } catch (err) {
+    if (!alreadyCounted(err)) throw err;
+    log.info('event already counted, skipping', { eventId: detail.eventId });
+    return;
+  }
 
   log.info('usage counter incremented', {
     tenantId: detail.tenantId,
@@ -114,7 +149,8 @@ export const handler = async (
       Timestamp: Date.now(),
       CloudWatchMetrics: [{
         Namespace: 'Hermes/Usage',
-        Dimensions: [['tenantId', 'eventType']],
+        // No dimensions: CloudWatch bills every combination of their values as a metric.
+        Dimensions: [[]],
         Metrics: [{ Name: 'UsageEventProcessed', Unit: 'Count' }],
       }],
     },

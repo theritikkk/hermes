@@ -1,73 +1,55 @@
 /**
  * Hermes HTTP Client
  *
- * Thin HTTP wrapper for the Hermes Command API and Replay Service.
- * Zero external dependencies  uses Node.js built-in `fetch` (Node 18+).
+ * Thin wrapper for the Hermes HTTP API. Uses the built-in `fetch` (Node 20+ or a
+ * browser) and has no dependencies.
  *
- * Authentication: passes a Bearer token (from Cognito) on every request.
- * All responses are strongly-typed against the Hermes API contract.
+ * The tenant comes from the token, so there is nothing to pass for it.
  *
  * @example
  * ```typescript
  * const client = new HermesClient({
- *   commandApiUrl: 'https://api.hermes.internal/command',
- *   replayApiUrl:  'https://api.hermes.internal/replay',
- *   tenantId:      'tenant-acme',
- *   accessToken:   await getCognitoToken(),
+ *   apiUrl: 'https://<id>.cloudfront.net/api', // terraform output web_url, plus /api
+ *   idToken: await getCognitoIdToken(),        // see scripts/get-token.sh
  * });
  *
- * const exec = await client.startExecution({
- *   tenantId: 'tenant-acme',
- *   assetId: 'asset-001',
- *   workflowName: 'document-pipeline',
- *   workflowVersion: 2,
- *   idempotencyKey: 'invoice-batch-2026-08',
- * });
- *
- * const status = await client.getExecutionStatus(exec.executionId);
+ * const { executionId } = await client.processDocument('invoice.pdf', await readFile('invoice.pdf'));
+ * const result = await client.waitForCompletion(executionId);
+ * console.log(result.output);
  * ```
  */
 
 import type {
+  DeadLetterList,
   HermesExecutionInput,
   HermesExecutionStatus,
   HermesWorkflowDefinition,
   ReplayRequest,
-  ReplayResponse,
 } from './types.js';
 
 //  Config 
 
 export interface HermesClientConfig {
-  /** Base URL of the Hermes Command API (e.g. https://api.hermes.internal/command). */
-  readonly commandApiUrl: string;
-  /** Base URL of the Hermes Replay Service (e.g. https://api.hermes.internal/replay). */
-  readonly replayApiUrl: string;
-  /** Tenant identifier  injected as X-Tenant-ID on every request. */
-  readonly tenantId: string;
-  /** Cognito access token. Rotated externally; client uses it as-is. */
-  readonly accessToken: string;
+  /** Base URL of the HTTP API. */
+  readonly apiUrl: string;
+  /** Cognito ID token (not the access token, which has no tenant). Valid for an hour. */
+  readonly idToken: string;
+  /** Base URL of admin-service. Only registerWorkflow() needs it. */
+  readonly adminApiUrl?: string | undefined;
   /** Optional: override the default 30s request timeout. */
   readonly timeoutMs?: number;
 }
 
 //  Response types (API contract) 
 
-interface StartExecutionResponse {
-  executionId: string;
-  tenantId: string;
-  workflowName: string;
-  workflowVersion: number;
-  assetId: string;
-  status: string;
-  message: string;
+export interface StartedExecution {
+  readonly executionId: string;
 }
 
-interface RegisterWorkflowResponse {
-  workflowName: string;
-  version: number;
-  registered: boolean;
-  message: string;
+interface UploadPermission {
+  assetId: string;
+  s3Key: string;
+  upload: { url: string; fields: Record<string, string> };
 }
 
 //  Error 
@@ -89,68 +71,59 @@ export class HermesClient {
   private readonly config: HermesClientConfig;
 
   constructor(config: HermesClientConfig) {
-    if (!config.commandApiUrl) throw new Error('HermesClient: commandApiUrl is required');
-    if (!config.replayApiUrl) throw new Error('HermesClient: replayApiUrl is required');
-    if (!config.tenantId) throw new Error('HermesClient: tenantId is required');
-    if (!config.accessToken) throw new Error('HermesClient: accessToken is required');
-    this.config = config;
+    if (!config.apiUrl) throw new Error('HermesClient: apiUrl is required');
+    if (!config.idToken) throw new Error('HermesClient: idToken is required');
+    this.config = { ...config, apiUrl: config.apiUrl.replace(/\/$/, '') };
   }
 
-  //  Workflow Registration 
+  //  Documents 
 
-  /**
-   * Registers a compiled workflow definition with the Hermes admin service.
-   * Idempotent: re-registering the same version is a no-op.
-   *
-   * @param definition compiled workflow (from WorkflowBuilder.compileToASL())
-   */
-  async registerWorkflow(definition: HermesWorkflowDefinition): Promise<RegisterWorkflowResponse> {
-    return this.post<RegisterWorkflowResponse>(
-      `${this.config.commandApiUrl}/workflows`,
-      {
-        name: definition.name,
-        version: definition.version,
-        asl: definition.asl,
-        compensation: definition.compensation,
-      },
-    );
-  }
+  /** Uploads a file (PDF, PNG, JPG, TXT or CSV, up to 10 MB) and starts processing it. */
+  async processDocument(fileName: string, content: Uint8Array): Promise<StartedExecution> {
+    const { assetId, s3Key, upload } = await this.request<UploadPermission>('POST', '/uploads', { fileName });
 
-  //  Execution 
+    const form = new FormData();
+    for (const [name, value] of Object.entries(upload.fields)) form.append(name, value);
+    form.append('file', new Blob([content as Uint8Array<ArrayBuffer>])); // S3 ignores every field after the file
+    const sent = await fetch(upload.url, { method: 'POST', body: form, signal: this.timeout() });
+    if (!sent.ok) throw new HermesApiError(sent.status, 'S3 upload', sent.statusText);
 
-  /**
-   * Submits an asset for workflow execution.
-   *
-   * @param input execution parameters (assetId, workflow name/version, idempotency key)
-   * @returns the created execution record with executionId
-   */
-  async startExecution(input: HermesExecutionInput): Promise<StartExecutionResponse> {
-    return this.post<StartExecutionResponse>(
-      `${this.config.commandApiUrl}/executions`,
-      input,
-    );
+    return this.startExecution({
+      assetId,
+      s3Key,
+      contentType: upload.fields['Content-Type'],
+      workflowName: 'document-pipeline-v1',
+      workflowVersion: 1,
+    });
   }
 
   /**
-   * Retrieves the current status of a workflow execution, including
-   * per-step status, outputs, and timing.
-   *
-   * @param executionId the execution to query
+   * Starts the workflow for a file that is already in the raw bucket. A second call
+   * with the same assetId returns the first execution.
    */
+  async startExecution(input: HermesExecutionInput): Promise<StartedExecution> {
+    const { executionId } = await this.request<StartedExecution>('POST', '/assets', input);
+    return { executionId };
+  }
+
+  //  Results 
+
+  /** Status, steps and output. Answers 404 for a moment after the start. */
   async getExecutionStatus(executionId: string): Promise<HermesExecutionStatus> {
-    return this.get<HermesExecutionStatus>(
-      `${this.config.commandApiUrl}/executions/${executionId}`,
-    );
+    const item = await this.request<HermesExecutionStatus>('GET', `/executions/${executionId}`);
+    return { ...item, executionId };
+  }
+
+  /** The text of the document, once its ocr step has completed. */
+  async getText(executionId: string): Promise<string> {
+    return (await this.request<{ text: string }>('GET', `/executions/${executionId}/text`)).text;
   }
 
   /**
-   * Polls for execution completion up to {@code maxWaitMs}, checking
-   * every {@code pollIntervalMs}. Returns the final status once
-   * COMPLETED or FAILED is reached.
+   * Polls until the execution is COMPLETED or FAILED.
    *
-   * @param executionId   the execution to wait on
-   * @param maxWaitMs     maximum wait time in ms (default: 5 minutes)
-   * @param pollIntervalMs polling frequency in ms (default: 2000ms)
+   * @param maxWaitMs      maximum wait time in ms (default: 5 minutes)
+   * @param pollIntervalMs polling interval in ms (default: 2000ms)
    */
   async waitForCompletion(
     executionId: string,
@@ -160,9 +133,12 @@ export class HermesClient {
     const deadline = Date.now() + maxWaitMs;
 
     while (Date.now() < deadline) {
-      const status = await this.getExecutionStatus(executionId);
-      if (status.status === 'COMPLETED' || status.status === 'FAILED') {
-        return status;
+      try {
+        const status = await this.getExecutionStatus(executionId);
+        if (status.status === 'COMPLETED' || status.status === 'FAILED') return status;
+      } catch (error) {
+        // The read model is a moment behind the start.
+        if (!(error instanceof HermesApiError) || error.statusCode !== 404) throw error;
       }
       await sleep(pollIntervalMs);
     }
@@ -175,62 +151,81 @@ export class HermesClient {
   //  Replay 
 
   /**
-   * Triggers a replay of a past workflow execution.
-   *
-   * Supports all replay modes:
-   * - Full replay (no `fromStep`/`replayToSequence`/`replayToTimestamp`)
-   * - From-step replay (`fromStep`)
-   * - Point-in-time by sequence (`replayToSequence`)
-   * - Point-in-time by timestamp (`replayToTimestamp`)
-   *
-   * @param request replay parameters
+   * Processes the document of a finished execution again, as a new execution. The
+   * outputs of the steps before `fromStep` are taken over.
    */
-  async replayExecution(request: ReplayRequest): Promise<ReplayResponse> {
-    return this.post<ReplayResponse>(
-      `${this.config.replayApiUrl}/replay`,
-      request,
+  async replayExecution({ executionId, ...options }: ReplayRequest): Promise<StartedExecution> {
+    const replay = await this.request<StartedExecution>(
+      'POST', `/executions/${executionId}/replay`, options,
     );
+    return { executionId: replay.executionId };
+  }
+
+  //  Dead letters (Admin group only) 
+
+  async listDeadLetters(maxMessages = 20): Promise<DeadLetterList> {
+    return this.request<DeadLetterList>('GET', `/dlq?maxMessages=${maxMessages}`);
+  }
+
+  async redriveDeadLetter(messageId: string): Promise<void> {
+    await this.request('POST', `/dlq/${messageId}/redrive`, {});
+  }
+
+  async purgeDeadLetter(messageId: string, reason: string): Promise<void> {
+    await this.request('DELETE', `/dlq/${messageId}`, { reason });
+  }
+
+  //  Workflow Registration 
+
+  /**
+   * Stores a compiled workflow definition in admin-service as a DRAFT. The service
+   * gives it the next version number.
+   *
+   * @param definition compiled workflow (from WorkflowBuilder.compileToASL())
+   */
+  async registerWorkflow(
+    definition: HermesWorkflowDefinition,
+    createdBy: string,
+  ): Promise<{ id: string; name: string; version: number; status: string }> {
+    const { adminApiUrl } = this.config;
+    if (!adminApiUrl) throw new Error('HermesClient: adminApiUrl is required to register a workflow');
+    return this.request('POST', '/api/v1/admin/workflows', {
+      name: definition.name,
+      definitionJson: JSON.stringify(definition.asl),
+      createdBy,
+    }, adminApiUrl.replace(/\/$/, ''));
   }
 
   //  HTTP helpers 
 
-  private async post<T>(url: string, body: unknown): Promise<T> {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: this.buildHeaders(),
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.config.timeoutMs ?? 30_000),
+  private timeout(): AbortSignal {
+    return AbortSignal.timeout(this.config.timeoutMs ?? 30_000);
+  }
+
+  private async request<T>(
+    method: 'GET' | 'POST' | 'DELETE',
+    path: string,
+    body?: unknown,
+    baseUrl = this.config.apiUrl,
+  ): Promise<T> {
+    const response = await fetch(baseUrl + path, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.config.idToken}`,
+        ...(body !== undefined && { 'Content-Type': 'application/json' }),
+      },
+      body: body === undefined ? null : JSON.stringify(body),
+      signal: this.timeout(),
     });
-    return this.parseResponse<T>(response, url);
-  }
-
-  private async get<T>(url: string): Promise<T> {
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: this.buildHeaders(),
-      signal: AbortSignal.timeout(this.config.timeoutMs ?? 30_000),
-    });
-    return this.parseResponse<T>(response, url);
-  }
-
-  private buildHeaders(): Record<string, string> {
-    return {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${this.config.accessToken}`,
-      'X-Tenant-ID': this.config.tenantId,
-    };
-  }
-
-  private async parseResponse<T>(response: Response, url: string): Promise<T> {
     if (!response.ok) {
       let message = response.statusText;
       try {
-        const body = await response.json() as { message?: string; error?: string };
-        message = body.message ?? body.error ?? message;
+        const answer = await response.json() as { message?: string; error?: string };
+        message = answer.message ?? answer.error ?? message;
       } catch {
         // swallow JSON parse error; use statusText
       }
-      throw new HermesApiError(response.status, url, message);
+      throw new HermesApiError(response.status, path, message);
     }
     return response.json() as Promise<T>;
   }

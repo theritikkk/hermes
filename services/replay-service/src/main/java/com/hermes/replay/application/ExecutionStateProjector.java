@@ -1,5 +1,7 @@
 package com.hermes.replay.application;
 
+import com.hermes.replay.domain.DomainEvent;
+
 import java.time.Instant;
 import java.util.*;
 
@@ -7,6 +9,9 @@ import java.util.*;
  * Pure domain service — no Spring dependency.
  * Folds over an ordered event stream to project aggregate state at any
  * point in time (by sequence number or wall-clock timestamp).
+ *
+ * <p>The rules are those of applyWorkflowEvent in shared/domain/src/aggregates.ts,
+ * which the write side uses.
  */
 public class ExecutionStateProjector {
 
@@ -35,8 +40,17 @@ public class ExecutionStateProjector {
             ExecutionStatus status,
             Map<String, StepOutput> completedStepOutputs,   // stepName → StepOutput
             List<String> stepExecutionOrder,                 // ordered by completion time
+            String failedStep,                               // null unless a step failed last
+            Set<String> rolledBackSteps,                     // their stored files are deleted
             int lastSequence
     ) {
+        /** The state before the first event. */
+        public static ExecutionSnapshot initial(String executionId) {
+            return new ExecutionSnapshot(
+                    executionId, "unknown", "unknown", 0, ExecutionStatus.PENDING,
+                    Map.of(), List.of(), null, Set.of(), 0);
+        }
+
         /** Convenience: is there a usable cached output for this step? */
         public boolean hasCachedOutput(String stepName) {
             return completedStepOutputs.containsKey(stepName);
@@ -59,25 +73,31 @@ public class ExecutionStateProjector {
     /**
      * Project full event history to the final state.
      */
-    public ExecutionSnapshot projectToEnd(List<com.hermes.replay.domain.DomainEvent> events) {
-        return fold(events, Integer.MAX_VALUE, Instant.MAX);
+    public ExecutionSnapshot projectToEnd(List<DomainEvent> events) {
+        return fold(start(events), events, Integer.MAX_VALUE, Instant.MAX);
+    }
+
+    /**
+     * Continue from a state that already contains every event up to its
+     * {@code lastSequence}, such as a stored snapshot.
+     */
+    public ExecutionSnapshot projectFrom(ExecutionSnapshot start, List<DomainEvent> eventsAfterStart) {
+        return fold(start, eventsAfterStart, Integer.MAX_VALUE, Instant.MAX);
     }
 
     /**
      * Time-travel: project only events whose sequence ≤ targetSequence.
      * Useful for "what was the state just before step N ran?".
      */
-    public ExecutionSnapshot projectToSequence(
-            List<com.hermes.replay.domain.DomainEvent> events, int targetSequence) {
-        return fold(events, targetSequence, Instant.MAX);
+    public ExecutionSnapshot projectToSequence(List<DomainEvent> events, int targetSequence) {
+        return fold(start(events), events, targetSequence, Instant.MAX);
     }
 
     /**
      * Time-travel: project only events that occurred at or before targetTimestamp.
      */
-    public ExecutionSnapshot projectToTimestamp(
-            List<com.hermes.replay.domain.DomainEvent> events, Instant targetTimestamp) {
-        return fold(events, Integer.MAX_VALUE, targetTimestamp);
+    public ExecutionSnapshot projectToTimestamp(List<DomainEvent> events, Instant targetTimestamp) {
+        return fold(start(events), events, Integer.MAX_VALUE, targetTimestamp);
     }
 
     /**
@@ -89,129 +109,114 @@ public class ExecutionStateProjector {
      * @return delta describing which steps need re-dispatch and which are cached
      */
     public ReplayDelta computeDelta(ExecutionSnapshot original, ExecutionSnapshot atReplayPoint) {
-        // Steps completed in the original run
-        List<String> originalOrder = original.stepExecutionOrder();
-        // Steps already completed at the replay point (can be cached)
-        Set<String> cachedStepNames = atReplayPoint.completedStepOutputs().keySet();
-
         List<String> stepsToReplay = new ArrayList<>();
         Map<String, StepOutput> cachedOutputsToInject = new LinkedHashMap<>();
 
-        for (String step : originalOrder) {
-            if (cachedStepNames.contains(step)) {
+        for (String step : original.stepExecutionOrder()) {
+            // Every step after one that runs again needs its new output.
+            if (stepsToReplay.isEmpty()
+                    && atReplayPoint.hasCachedOutput(step)
+                    && !original.rolledBackSteps().contains(step)) {
                 cachedOutputsToInject.put(step, atReplayPoint.completedStepOutputs().get(step));
             } else {
                 stepsToReplay.add(step);
             }
         }
-
-        // Also include steps in the original that weren't in the replay-point order
-        for (String step : original.completedStepOutputs().keySet()) {
-            if (!cachedStepNames.contains(step) && !stepsToReplay.contains(step)) {
-                stepsToReplay.add(step);
-            }
+        if (original.failedStep() != null) {
+            stepsToReplay.add(original.failedStep());
         }
 
         return new ReplayDelta(
                 Collections.unmodifiableList(stepsToReplay),
                 Collections.unmodifiableMap(cachedOutputsToInject),
-                originalOrder.size(),
+                original.stepExecutionOrder().size(),
                 cachedOutputsToInject.size()
         );
     }
 
     // ── Private fold ──────────────────────────────────────────────────────
 
+    private ExecutionSnapshot start(List<DomainEvent> events) {
+        return ExecutionSnapshot.initial(events.isEmpty() ? "unknown" : events.get(0).aggregateId());
+    }
+
     private ExecutionSnapshot fold(
-            List<com.hermes.replay.domain.DomainEvent> events,
+            ExecutionSnapshot start,
+            List<DomainEvent> events,
             int maxSequence,
             Instant maxTimestamp) {
 
-        if (events == null || events.isEmpty()) {
-            return emptySnapshot();
-        }
+        String tenantId = start.tenantId();
+        String workflowName = start.workflowName();
+        int workflowVersion = start.workflowVersion();
+        ExecutionStatus status = start.status();
+        Map<String, StepOutput> completedStepOutputs = new LinkedHashMap<>(start.completedStepOutputs());
+        List<String> stepExecutionOrder = new ArrayList<>(start.stepExecutionOrder());
+        String failedStep = start.failedStep();
+        Set<String> rolledBackSteps = new LinkedHashSet<>(start.rolledBackSteps());
+        int lastSequence = start.lastSequence();
 
-        // Mutable fold accumulators
-        String executionId = null;
-        String tenantId = null;
-        String workflowName = null;
-        int workflowVersion = 0;
-        ExecutionStatus status = ExecutionStatus.PENDING;
-        Map<String, StepOutput> completedStepOutputs = new LinkedHashMap<>();
-        List<String> stepExecutionOrder = new ArrayList<>();
-        int lastSequence = 0;
-
-        for (com.hermes.replay.domain.DomainEvent event : events) {
+        for (DomainEvent event : events) {
             // Time-travel boundary checks
             if (event.sequence() > maxSequence) break;
-            if (event.occurredAt() != null && event.occurredAt().isAfter(maxTimestamp)) break;
+            if (event.occurredAt().isAfter(maxTimestamp)) break;
 
             lastSequence = event.sequence();
-            String type = event.eventType().toUpperCase();
+            String stepName = payloadStr(event, "stepName");
 
-            switch (type) {
-                case "WORKFLOW_EXECUTION_STARTED" -> {
-                    executionId = event.aggregateId();
+            switch (event.eventType()) {
+                case "WorkflowExecutionStarted" -> {
                     tenantId = event.tenantId();
                     workflowName = payloadStr(event, "workflowName");
                     workflowVersion = payloadInt(event, "workflowVersion");
                     status = ExecutionStatus.RUNNING;
                 }
-                case "STEP_COMPLETED" -> {
-                    String stepName = payloadStr(event, "stepName");
-                    if (stepName != null) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> output = event.payload().containsKey("output")
-                                ? (Map<String, Object>) event.payload().get("output")
-                                : Collections.emptyMap();
-                        completedStepOutputs.put(stepName,
-                                new StepOutput(stepName, output, event.occurredAt(), event.sequence()));
-                        if (!stepExecutionOrder.contains(stepName)) {
-                            stepExecutionOrder.add(stepName);
-                        }
+                case "StepCompleted" -> {
+                    completedStepOutputs.put(stepName,
+                            new StepOutput(stepName, payloadMap(event, "output"), event.occurredAt(), event.sequence()));
+                    if (!stepExecutionOrder.contains(stepName)) {
+                        stepExecutionOrder.add(stepName);
+                    }
+                    if (stepName.equals(failedStep)) {
+                        failedStep = null; // a retry worked
                     }
                 }
-                case "STEP_FAILED" -> status = ExecutionStatus.FAILED;
-                case "WORKFLOW_EXECUTION_COMPLETED" -> status = ExecutionStatus.COMPLETED;
-                case "WORKFLOW_EXECUTION_FAILED" -> status = ExecutionStatus.FAILED;
-                // ASSET_REGISTERED, STEP_SCHEDULED, etc. are intentionally not projected here
+                // The execution goes on while the step is being retried.
+                case "StepFailed" -> failedStep = stepName;
+                case "CompensationTriggered" -> rolledBackSteps.add(stepName);
+                case "WorkflowExecutionCompleted" -> status = ExecutionStatus.COMPLETED;
+                case "WorkflowExecutionFailed" -> status = ExecutionStatus.FAILED;
+                default -> { } // no other event changes this state
             }
         }
 
-        // Resolve executionId from events if not set by WORKFLOW_EXECUTION_STARTED
-        if (executionId == null && !events.isEmpty()) {
-            executionId = events.get(0).aggregateId();
-            tenantId = events.get(0).tenantId();
-        }
-
         return new ExecutionSnapshot(
-                executionId != null ? executionId : "unknown",
-                tenantId != null ? tenantId : "unknown",
-                workflowName != null ? workflowName : "unknown",
+                start.executionId(),
+                tenantId,
+                workflowName,
                 workflowVersion,
                 status,
                 Collections.unmodifiableMap(completedStepOutputs),
                 Collections.unmodifiableList(stepExecutionOrder),
+                failedStep,
+                Collections.unmodifiableSet(rolledBackSteps),
                 lastSequence
         );
     }
 
-    private ExecutionSnapshot emptySnapshot() {
-        return new ExecutionSnapshot(
-                "unknown", "unknown", "unknown", 0,
-                ExecutionStatus.PENDING,
-                Collections.emptyMap(), Collections.emptyList(), 0
-        );
-    }
-
-    private String payloadStr(com.hermes.replay.domain.DomainEvent event, String key) {
+    private String payloadStr(DomainEvent event, String key) {
         Object v = event.payload().get(key);
         return v != null ? v.toString() : null;
     }
 
-    private int payloadInt(com.hermes.replay.domain.DomainEvent event, String key) {
+    private int payloadInt(DomainEvent event, String key) {
         Object v = event.payload().get(key);
         if (v instanceof Number n) return n.intValue();
         return 0;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> payloadMap(DomainEvent event, String key) {
+        return event.payload().get(key) instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
     }
 }

@@ -5,6 +5,7 @@
   "description": "Event-sourced workflow orchestration platform",
   "workspaces": [
     "shared/*",
+    "shared/sdk/*",
     "services/lambda-workers/*",
     "services/event-projections/*",
     "services/activity-workers/*",
@@ -12,16 +13,20 @@
     "services/query-api"
   ],
   "scripts": {
-    "build": "npm run build -w @hermes/domain && npm run build -w @hermes/observability && npm run build -w @hermes/event-store && npm run build -w @hermes/command-handlers && npm run build -w @hermes/activity-runner && npm run build --workspaces --if-present",
+    "build": "npm run build -w @hermes/domain && npm run build -w @hermes/observability && npm run build -w @hermes/event-store && npm run build -w @hermes/command-handlers && npm run build -w @hermes/activity-runner && npm run build -w @hermes/textract && npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "test:coverage": "npm run test --workspaces --if-present -- --experimental-test-coverage",
     "lint": "npm run lint --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test:load": "node --import tsx scripts/load-test.ts"
+    "test:load": "node --import tsx scripts/load-test.ts",
+    "local": "node --import tsx scripts/local/app.ts",
+    "test:integration": "./scripts/integration-tests.sh"
   },
-  
   "devDependencies": {
-    "@types/node": "^20.14.0"
+    "@aws-sdk/client-cognito-identity-provider": "^3.637.0",
+    "@types/node": "^20.14.0",
+    "fast-check": "^4.11.1",
+    "tsx": "^4.19.0"
   },
   "engines": {
     "node": ">=20"

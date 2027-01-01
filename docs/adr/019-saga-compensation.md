@@ -10,25 +10,29 @@ When a multi-step workflow fails permanently on step $N$, steps $1 \dots N-1$ ma
 
 ## Decision
 
-Each `StepDefinition` optionally declares a `compensationLambdaArn`.
+`shared/domain/src/workflow-definitions.ts` names the compensation of each step. In `document-pipeline-v1` that is `ocr`, whose compensation deletes the text it stored in S3. The other steps leave nothing behind, so they have none.
 
-On permanent failure (retries exhausted or non-retryable error):
-1. `RecordStepResultHandler` invokes `definition.compensationStep(stepName)`.
-2. If a compensation step is defined, it emits a `CompensationTriggered` event.
-3. Amazon EventBridge routes this event to the designated compensation Lambda worker.
+When a step has used up its retries, or reports a `NonRetryableError`:
+
+1. The state machine's `Catch` leads to `CompensateSaga`, which calls the `saga-compensator` Lambda.
+2. It appends `WorkflowExecutionFailed` and `CompensationTriggered` for the last completed step that has a compensation, in one transaction.
+3. EventBridge brings `CompensationTriggered` back to `saga-compensator`. It runs the action and appends `CompensationCompleted` together with `CompensationTriggered` for the step before.
+
+So steps are undone one at a time, last completed first, and the progress is in the event store.
 
 ## Consequences
 
 **Positive**
 
-- Provides structured asynchronous rollback for distributed saga steps.
-- Decouples forward execution logic from compensating transaction handlers.
+- A rollback that was interrupted continues where it stopped.
+- A repeated event finds `CompensationCompleted` and does nothing.
+- The execution shows `compensationStatus`: `COMPENSATING`, then `COMPENSATED`.
 
 **Negative**
 
-- Compensation is asynchronous and best-effort.
-- If a compensation execution itself fails, the message lands in the DLQ and alerts operators; the system guarantees a compensation *attempt*, not guaranteed external completion.
-- Idempotency for compensating operations remains the responsibility of individual activity worker implementors.
+- Compensation is asynchronous.
+- If a compensation execution itself fails, the message lands in the DLQ and alerts operators; redriving it (`POST /dlq/{id}/redrive`) resumes the rollback.
+- An action can run twice if the function dies between the action and the append, so actions must be repeatable. Deleting objects is.
 
 ## Alternatives Considered
 

@@ -3,7 +3,7 @@
 #
 # Phase 3 smoke test  exercises the full critical path:
 #
-# POST /assets
+# POST /uploads, upload to S3, POST /assets
 # EventBridge WorkflowExecutionStarted
 # Step Functions document-pipeline-v1 (SUCCEEDED)
 # validate-worker  ocr-worker  classify-worker
@@ -14,6 +14,8 @@
 # Usage:
 # ./scripts/smoke-test.sh                          # uses outputs from terraform output
 # API_URL=https://... AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
+#
+# Both need: export AUTH_TOKEN=$(./scripts/get-token.sh)
 #
 # Prerequisites: aws-cli v2, curl, jq
 # Exit code: 0 = all assertions passed, non-zero = failure
@@ -66,16 +68,45 @@ echo "  DLQ URL    : ${DLQ_URL:-<not resolved>}"
 echo "  Region     : $AWS_REGION"
 echo ""
 
-S3_KEY="smoke-test/$(date +%s).pdf"
+# Every request needs a login. This user must exist in the Cognito user pool.
+[ -n "${AUTH_TOKEN:-}" ] || fail "AUTH_TOKEN is not set. Run: export AUTH_TOKEN=\$(./scripts/get-token.sh)"
+AUTH="Authorization: Bearer $AUTH_TOKEN"
 
-# 
-# Layer 1  POST /assets
-# 
-header "Layer 1  POST /assets"
+#
+# Layer 0  a request without a login is refused
+#
+header "Layer 0  Login"
+CODE=$(curl -s -o /dev/null -w "%{http_code}" "$API_URL/executions")
+[ "$CODE" = "401" ] || fail "Expected HTTP 401 without a token, got $CODE"
+pass "HTTP 401 without a token"
 
-RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "$API_URL/assets" \
+#
+# Layer 1  POST /uploads, the upload itself, POST /assets
+#
+header "Layer 1  Upload and POST /assets"
+
+UPLOAD=$(curl -s -X POST "$API_URL/uploads" -H "$AUTH" \
+  -H "Content-Type: application/json" -d '{"fileName":"smoke-test.txt"}')
+S3_KEY=$(echo "$UPLOAD" | jq -r '.s3Key // empty')
+NEW_ASSET_ID=$(echo "$UPLOAD" | jq -r '.assetId // empty')
+[ -n "$S3_KEY" ] || fail "POST /uploads did not return a key: $UPLOAD"
+pass "s3Key = $S3_KEY"
+
+# The form fields come from the API, so they go in as plain strings.
+FORM=()
+while IFS= read -r field; do FORM+=(--form-string "$field"); done \
+  < <(echo "$UPLOAD" | jq -r '.upload.fields | to_entries[] | "\(.key)=\(.value)"')
+FILE=$(mktemp)
+echo "Tax invoice. Invoice number 1042. Amount due 10.00" > "$FILE"
+CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$(echo "$UPLOAD" | jq -r '.upload.url')" \
+  "${FORM[@]}" -F "file=@$FILE")
+rm -f "$FILE"
+[ "$CODE" = "204" ] || fail "S3 answered HTTP $CODE to the upload"
+pass "File uploaded"
+
+RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "$API_URL/assets" -H "$AUTH" \
   -H "Content-Type: application/json" \
-  -d "{\"s3Key\":\"$S3_KEY\",\"workflowName\":\"document-pipeline-v1\"}")
+  -d "{\"assetId\":\"$NEW_ASSET_ID\",\"s3Key\":\"$S3_KEY\",\"workflowName\":\"document-pipeline-v1\",\"workflowVersion\":1}")
 
 HTTP_BODY=$(echo "$RESPONSE" | awk 'NR>1{print prev} {prev=$0}')
 HTTP_CODE=$(echo "$RESPONSE" | tail -n 1)
@@ -83,8 +114,7 @@ HTTP_CODE=$(echo "$RESPONSE" | tail -n 1)
 info "HTTP status: $HTTP_CODE"
 info "Body: $(echo "$HTTP_BODY" | jq -c . 2>/dev/null || echo "$HTTP_BODY")"
 
-[ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "202" ] || \
-  fail "Expected HTTP 200/202, got $HTTP_CODE. Body: $HTTP_BODY"
+[ "$HTTP_CODE" = "202" ] || fail "Expected HTTP 202, got $HTTP_CODE. Body: $HTTP_BODY"
 pass "HTTP $HTTP_CODE received"
 
 EXECUTION_ID=$(echo "$HTTP_BODY" | jq -r '.executionId // empty')
@@ -122,13 +152,15 @@ else
       --max-results 10 \
       --output json 2>/dev/null || echo '{"executions":[]}')
 
-    SFN_EXEC_ARN=$(echo "$EXEC_LIST" | jq -r \
-      --arg eid "$EXECUTION_ID" \
-      '.executions[] | select(.name | contains($eid)) | .executionArn' 2>/dev/null | head -1 || true)
-
-    # Fallback: pick the most recent execution
+    # EventBridge gives executions a random name, so look for ours by its input.
     if [ -z "$SFN_EXEC_ARN" ]; then
-      SFN_EXEC_ARN=$(echo "$EXEC_LIST" | jq -r '.executions[0].executionArn // empty' 2>/dev/null || true)
+      for arn in $(echo "$EXEC_LIST" | jq -r '.executions[].executionArn'); do
+        if aws stepfunctions describe-execution --execution-arn "$arn" --region "$AWS_REGION" \
+          --query 'input' --output text 2>/dev/null | grep -q "$EXECUTION_ID"; then
+          SFN_EXEC_ARN="$arn"
+          break
+        fi
+      done
     fi
 
     if [ -n "$SFN_EXEC_ARN" ]; then
@@ -160,55 +192,25 @@ header "Layer 5  DynamoDB execution-read-model"
 DEADLINE=$((SECONDS + POLL_TIMEOUT))
 READ_MODEL_STATUS=""
 
-info "Polling read model for executionId $EXECUTION_ID (timeout=${POLL_TIMEOUT}s)..."
+info "Polling GET /executions/$EXECUTION_ID (timeout=${POLL_TIMEOUT}s)..."
 while [ $SECONDS -lt $DEADLINE ]; do
-  # Scan is a reliable fallback since we don't know the exact key pattern at this level
-  SCAN_RESULT=$(aws dynamodb scan \
-    --table-name hermes-dev-execution-read-model \
-    --region "$AWS_REGION" \
-    --filter-expression "contains(SK, :eid)" \
-    --expression-attribute-values "{\":eid\":{\"S\":\"$EXECUTION_ID\"}}" \
-    --output json 2>/dev/null || echo '{"Items":[]}')
-
-  ITEM_COUNT=$(echo "$SCAN_RESULT" | jq '.Count // 0')
-  if [ "$ITEM_COUNT" -gt 0 ]; then
-    READ_MODEL_STATUS=$(echo "$SCAN_RESULT" | jq -r '.Items[0].status.S // "unknown"')
-    break
-  fi
+  EXECUTION=$(curl -s "$API_URL/executions/$EXECUTION_ID" -H "$AUTH")
+  READ_MODEL_STATUS=$(echo "$EXECUTION" | jq -r '.status // empty')
+  [ "$READ_MODEL_STATUS" = "COMPLETED" ] || [ "$READ_MODEL_STATUS" = "FAILED" ] && break
   sleep "$POLL_INTERVAL"
 done
 
-[ "$ITEM_COUNT" -gt 0 ] || fail "No read model entry found for executionId=$EXECUTION_ID after ${POLL_TIMEOUT}s"
-pass "Read model item written (status=$READ_MODEL_STATUS)"
+[ "$READ_MODEL_STATUS" = "COMPLETED" ] || \
+  fail "Read model status = ${READ_MODEL_STATUS:-none} (expected COMPLETED): $(echo "$EXECUTION" | jq -r '.failureReason // empty')"
+pass "Read model status = COMPLETED"
 
-# 
-# Layer 8  GET /executions/{executionId}
-# 
-header "Layer 8  GET /executions/{executionId}"
+CLASSIFICATION=$(echo "$EXECUTION" | jq -r '.output.classification // empty')
+[ "$CLASSIFICATION" = "invoice" ] || fail "classification = '$CLASSIFICATION' (expected 'invoice')"
+pass "The file was read and classified as an invoice"
 
-QUERY_RESPONSE=$(curl -s -w "\n%{http_code}" "$API_URL/executions/$EXECUTION_ID")
-QUERY_BODY=$(echo "$QUERY_RESPONSE" | awk 'NR>1{print prev} {prev=$0}')
-QUERY_CODE=$(echo "$QUERY_RESPONSE" | tail -n 1)
-
-info "HTTP status: $QUERY_CODE"
-info "Body: $(echo "$QUERY_BODY" | jq -c . 2>/dev/null || echo "$QUERY_BODY")"
-
-[ "$QUERY_CODE" = "200" ] || fail "GET /executions/$EXECUTION_ID returned HTTP $QUERY_CODE"
-pass "HTTP 200 received"
-
-RETURNED_ID=$(echo "$QUERY_BODY" | jq -r '.SK // empty' | sed 's/^EXEC#//')
-[ "$RETURNED_ID" = "$EXECUTION_ID" ] || \
-  info "executionId in response ($RETURNED_ID)  key format may differ"
-pass "Query API returned execution record"
-
-RETURNED_STATUS=$(echo "$QUERY_BODY" | jq -r '.status // empty')
-[ -n "$RETURNED_STATUS" ] || fail "status field missing from query response"
-pass "Execution status = $RETURNED_STATUS"
-
-RETURNED_WORKFLOW=$(echo "$QUERY_BODY" | jq -r '.workflowName // empty')
-[ "$RETURNED_WORKFLOW" = "document-pipeline-v1" ] || \
-  fail "workflowName mismatch: expected 'document-pipeline-v1', got '$RETURNED_WORKFLOW'"
-pass "workflowName = document-pipeline-v1"
+TEXT=$(curl -s "$API_URL/executions/$EXECUTION_ID/text" -H "$AUTH" | jq -r '.text // empty')
+echo "$TEXT" | grep -q "1042" || fail "The extracted text is missing or wrong: $TEXT"
+pass "GET /executions/{executionId}/text returned the text"
 
 # 
 # Layer 7  DLQ depth

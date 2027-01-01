@@ -52,9 +52,15 @@ export interface InvoiceCheck {
 const TOLERANCE = 100;
 const SURE = 80;
 
+/** Letters that can stand directly at a number: a currency, "Cr", or a count such as "3pcs". */
+const UNIT = '(?:rs|inr|usd?|eur|gbp|aed|aud|cad|sgd|nzd|hkd|jpy|chf|sar|cr|dr|pcs?|nos?|ea|units?)';
+/** "64GB", "7F" and "AB1042" are a size and codes. */
+const IS_CODE = new RegExp(`\\d(?!${UNIT}(?!\\p{L}))\\p{L}|(?<!\\p{L})(?!${UNIT}\\d)\\p{L}+\\d|\\d\\p{L}+\\d`, 'iu');
+
 /** An amount in hundredths, or undefined if the text is not one amount. */
 export function parseAmount(text = ''): number | undefined {
-  if (/\d\p{L}+\d/u.test(text)) return undefined; // "29ABCDE1234F1Z5" is a code
+  // Ten digits without a separator are a phone or tax number.
+  if (IS_CODE.test(text) || /\d{10}/.test(text)) return undefined;
   const bare = text
     .replace(/\/-\s*$/, '') // "500/-"
     .replace(/\p{L}+\.?|\p{Sc}/gu, '') // "Rs.", "INR", "₹"
@@ -163,7 +169,7 @@ export function checkInvoice(
 
   if (subtotal !== undefined && total !== undefined) {
     const expected = subtotal + (tax ?? 0);
-    if (differs(expected, total)) {
+    if (differs(expected, total) && !isExplained(expected - total, options.text, valueOf(fields, 'subtotal')!, valueOf(fields, 'total')!)) {
       checks.push({
         code: 'total_mismatch', field: 'total',
         message: `Subtotal and tax add up to ${money(expected)}, but the total is ${money(total)}. A discount or a delivery charge can be the reason.`,
@@ -190,7 +196,7 @@ export function checkInvoice(
   if (total !== undefined && !compared) {
     checks.push({
       code: 'not_compared', field: 'total',
-      message: 'The total could not be compared, because no subtotal and no items were found.',
+      message: 'Nothing else on the page confirms this total. Please compare it with the document.',
     });
   }
   if (total !== undefined && tax !== undefined && tax > total / 2) {
@@ -215,13 +221,19 @@ export function checkInvoice(
     checks.push({ code: 'due_before_date', field: 'dueDate', message: 'The due date is before the invoice date.' });
   }
 
+  const [, page] = options.text?.match(/^\[Page (\d+) is a picture and was not read\.\]$/m) ?? [];
+  if (page) {
+    checks.push({ code: 'page_not_read', message: `Page ${page} is a picture and was not read. Please look at it in the document.` });
+  }
   const text = options.text === undefined ? undefined : squash(options.text);
   for (const { name, value, label, confidence } of fields) {
     if (confidence !== undefined && confidence < SURE) {
       checks.push({ code: 'unsure', field: name, message: `"${value}" may be wrong. Please compare it with the document.` });
     }
     // A currency is often only a symbol on the page.
-    if (text !== undefined && name !== 'currency' && !text.includes(squash(value))) {
+    // A long name can go on in the next line, with another column in between.
+    const parts = name === 'vendor' || name === 'customer' ? value.split(' ') : [value];
+    if (text !== undefined && name !== 'currency' && !parts.every((part) => text.includes(squash(part)))) {
       checks.push({
         code: 'not_in_text', field: name,
         message: `"${value}"${label ? ` (${label})` : ''} was not found in the text of the document.`,
@@ -229,6 +241,21 @@ export function checkInvoice(
     }
   }
   return checks;
+}
+
+/** Between subtotal and total, the document says where the difference comes from, such as "Discount   -$20.00". */
+function isExplained(difference: number, text = '', subtotal: string, total: string): boolean {
+  const kind = difference > 0 ? /\b(?:discount|coupon|voucher|credit(?: note| applied|$)|credits)(?!\w)/i : /\b(?:shipping|delivery|freight|handling|packing|tip)\b/i;
+  const lines = text.split('\n');
+  const isSum = (line: string, value: string) => line.includes(value) && /total|amount|value|due/i.test(line);
+  const start = lines.findIndex((line) => isSum(line, subtotal));
+  const end = lines.findIndex((line, row) => row > start && isSum(line, total));
+  return start !== -1 && lines.slice(start, Math.max(end, start)).some((line) => {
+    const amount = parseAmount(line.trim().split(/\s{2,}/).at(-1)) ?? parseAmount(line.trim().split(' ').at(-1));
+    // "Voucher no   20" and "Delivery note   20" are not amounts.
+    const isNumber = /\b(?:no|number|note|ref|id)\b/i.test(line.replace(/credit note/i, '')) || !/[.,]\d{2}\b|[₹$€£]/.test(line);
+    return kind.test(line) && !isNumber && amount !== undefined && Math.abs(Math.abs(amount) - Math.abs(difference)) <= 1;
+  });
 }
 
 /** The parsed invoice. Only call this when blockingChecks() found nothing. */
@@ -263,6 +290,9 @@ export function invoiceKey(fields: InvoiceField[]): string | undefined {
   const total = parseAmount(valueOf(fields, 'total'));
   return date && total !== undefined ? `${vendor}|${date}|${total}` : undefined;
 }
+
+/** What the text of a document has in place of a page that could not be read. */
+export const pictureNote = (page: number) => `[Page ${page} is a picture and was not read.]`;
 
 const differs = (a: number, b: number) => Math.abs(a - b) > TOLERANCE;
 const money = (hundredths: number) => (hundredths / 100).toFixed(2);

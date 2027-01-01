@@ -139,5 +139,5 @@ Use Node.js v20+ built-in native test runner (`node --test`) combined with `tsx`
 - **Vitest**: Rejected to maintain zero third-party framework dependencies in core test scripts.
 
 ### Consequences
-- **Positive**: No external test framework, about 6 seconds for all 373 unit tests. `fast-check` generates the inputs of the property-based tests.
+- **Positive**: No external test framework, about 6 seconds for all 398 unit tests. `fast-check` generates the inputs of the property-based tests.
 - **Negative**: Requires Node.js >= 20.0.

@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `requestedBy` in the events, for the audit trail.
 
 ### Changed
+- **Ten unseen invoices** showed mistakes in the reading rules, which are corrected: till slips with a net total, tables of the taxes, amounts in two currencies, groups of items with a subtotal each, codes and sizes such as "64GB" read as amounts, senders below the page. The currency is the one of the total.
+- The title of a document decides between invoice and receipt, one mention of "invoice" in a long text is not enough, and `insurance` and `ticket` are types of their own.
+- **The sender** is found more often: titles and headings are never a name, a name can go on in the next line, and without a label the name that is in the email or web address, or above the signature, counts. Such a name is marked as unsure, because it can be the customer or a payment service, and so is a name after "From", "To" or "Payable to" that is not a company.
+- Items keep the amounts after a discount if those add up. A discount or delivery charge that is printed explains a total that differs from subtotal and tax.
+- Without an invoice number, the order number is proposed and marked as unsure.
+- A PDF of which only a few pages are pictures is read, with a note and a check in place of those pages. Before, the whole file failed.
 - After 50 documents at once on AWS: updates that meet in one row are repeated for up to five seconds, an execution of another tenant gets the same 404 as an unknown one, and `outbox-backlog` waits until the delay lasts.
 - **Outbox**: all events of a command are written in one transaction and published only through the table's stream (EventBridge Pipe, SQS, `outbox-publisher`). Before, `command-api` published directly.
 - **Sign-in is required** on every route. Identity headers are ignored. The tenant comes only from the token.

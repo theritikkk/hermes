@@ -1,3 +1,4 @@
+import { pictureNote } from '@hermes/domain';
 import type { getDocumentProxy } from 'unpdf';
 
 // unpdf is an ES module, and Lambda does not let require() load one. A dynamic import
@@ -23,6 +24,8 @@ const COLUMN_GAP = 1.2;
  * The text that is stored inside a PDF, one entry per page, or undefined if the
  * PDF has to be looked at instead: a scan, or a font that does not say which
  * letters it draws. Costs nothing, unlike every reader that looks at the page.
+ * If only a few pages are pictures, such as an advertisement at the end, a note
+ * takes their place.
  *
  * Columns are kept apart by three spaces, because a table is unreadable without.
  */
@@ -31,14 +34,17 @@ export async function pdfText(bytes: Uint8Array): Promise<string[] | undefined> 
   const pdf = await getDocumentProxy(bytes);
   try {
     const pages: string[] = [];
+    let pictures = 0;
     for (let number = 1; number <= pdf.numPages; number++) {
       const page = await pdf.getPage(number);
       const text = toLines(await piecesOf(page));
       if (isGarbled(text)) return undefined;
       // A page with hardly any text is fine if it is empty, but not if it is a picture.
-      if (text.length < MIN_CHARACTERS && (await hasImage(page))) return undefined;
-      pages.push(text);
+      const isPicture = text.length < MIN_CHARACTERS && (await hasImage(page));
+      if (isPicture) pictures++;
+      pages.push(isPicture ? pictureNote(number) : text);
     }
+    if (pictures > 0 && pictures * 2 >= pages.length) return undefined;
     return pages.join('').trim().length < MIN_CHARACTERS ? undefined : pages;
   } finally {
     await pdf.loadingTask.destroy();
@@ -50,8 +56,24 @@ async function piecesOf(page: Page): Promise<Piece[]> {
   return items.flatMap((item) => {
     if (!('str' in item) || !item.str.trim()) return [];
     const [, , c, d, x, y] = item.transform as number[];
-    return [{ text: item.str, x, y, width: item.width, size: Math.hypot(c, d) || 10 }];
+    // Some fonts have no letter for "fi" and the like. The mark shows that something is missing.
+    return [{ text: withoutLetterSpacing(item.str.replace(/\0/g, '\uFFFD')), x, y, width: item.width, size: Math.hypot(c, d) || 10 }];
   });
+}
+
+const HEADINGS = [
+  'TAX INVOICE', 'INVOICE', 'RECEIPT', 'BILL TO', 'BILLED TO', 'SHIP TO', 'SOLD TO', 'INVOICE TO', 'FROM', 'ACCOUNT', 'CUSTOMER',
+  'INVOICE NO', 'INVOICE NUMBER', 'INVOICE DATE', 'ISSUE DATE', 'DUE DATE', 'DATE', 'PAYMENT DETAILS', 'PAYMENT', 'TERMS', 'NOTES',
+  'DESCRIPTION', 'ITEM', 'ITEMS', 'QTY', 'QUANTITY', 'RATE', 'PRICE', 'UNIT PRICE', 'AMOUNT', 'SUBTOTAL', 'TAX', 'TOTAL',
+  'GRAND TOTAL', 'AMOUNT DUE', 'BALANCE DUE', 'TOTAL DUE', 'AMOUNT PAID',
+];
+
+/** Headings are often printed as "B I L L TO". Other text keeps its spaces, such as the name "A B C Traders". */
+function withoutLetterSpacing(text: string): string {
+  if (!/(?<!\S)\S \S \S(?!\S)/.test(text)) return text;
+  const [, letters, end] = text.toUpperCase().replace(/ /g, '').match(/^(.*?)(:?)$/)!;
+  const heading = HEADINGS.find((known) => known.replace(/ /g, '') === letters);
+  return heading ? heading + end : text;
 }
 
 /** Puts pieces at the same height into one line, from left to right. */

@@ -21,12 +21,12 @@ describe('amounts', () => {
   for (const [text, expected] of Object.entries({
     '1,062.00': 106200, '₹1,06,200.50': 10620050, 'Rs. 500/-': 50000, '1.062,00': 106200,
     '1 062,5': 106250, '1,062': 106200, 'INR 0.05': 5, '(81.00)': -8100, '-81': -8100, '81.00-': -8100,
-    '€ 12': 1200, '1062': 106200,
+    '€ 12': 1200, '1062': 106200, 'INR.118.0': 11800, 'Rs500': 50000, '12.50CR': 1250, '3pcs': 300, '100 Nos': 10000,
   })) {
     test(text, () => assert.equal(parseAmount(text), expected));
   }
   test('text that is not one amount', () => {
-    for (const text of ['', 'n/a', '9% 81.00', '9 81.00', '1.2.3', '12-34', '29ABCDE1234F1Z5']) {
+    for (const text of ['', 'n/a', '9% 81.00', '9 81.00', '1.2.3', '12-34', '29ABCDE1234F1Z5', '64GB', '7F', 'EX2400001', '9000000001']) {
       assert.equal(parseAmount(text), undefined, text);
     }
   });
@@ -62,6 +62,20 @@ describe('checks', () => {
   });
   test('a total that nothing can confirm, and a tax that cannot be right', () => {
     assert.deepEqual(codes('invoice', change('subtotal')), ['not_compared']);
+    assert.ok(codes('invoice', FIELDS, [], { text: 'a\n\n[Page 2 is a picture and was not read.]' }).includes('page_not_read'));
+    // A discount or a charge that is printed explains the difference, but only the right way round.
+    const text = (line: string, total: string) =>
+      codes('invoice', change('total', total), [], { text: `${FIELDS.map((f) => f.value).join('\n')}\nSubtotal 900.00\n${line}` });
+    assert.deepEqual(text('Discount   -₹100.00\nTotal 962.00', '962.00'), []);
+    assert.deepEqual(text('Shipping ₹50.00\nTotal 1,112.00', '1,112.00'), []);
+    assert.deepEqual(text('Discount   -₹90.00\nTotal 962.00', '962.00'), ['total_mismatch']);
+    assert.deepEqual(text('Discount   ₹50.00\nTotal 1,112.00', '1,112.00'), ['total_mismatch']);
+    for (const line of ['Credit card fee   100.00', 'Credit: Visa   100.00', 'Voucher no   100', 'Coupon   100']) {
+      assert.deepEqual(text(`${line}\nTotal 962.00`, '962.00'), ['total_mismatch'], line);
+    }
+    assert.deepEqual(text('Credit note   100.00\nTotal 962.00', '962.00'), []);
+    assert.deepEqual(text('Credit applied   100.00\nTotal 962.00', '962.00'), []);
+    assert.deepEqual(text('Total 962.00\nCoupon for your next order: 100.00', '962.00'), ['total_mismatch']);
     const tax = [...change('tax'), { name: 'tax', value: '900.00' } as const];
     assert.deepEqual(codes('invoice', tax, [{ amount: '1,062.00' }]), ['total_mismatch', 'tax_too_high']);
   });

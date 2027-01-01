@@ -6,7 +6,7 @@
 |---|---|---|
 | The document type is found with English keyword rules (`classify-worker`) | Other languages and unusual documents are reported as `general` | More rules, or an AI model behind `ai_gateway` |
 | Fields are read only from invoices and receipts | Other documents get text and type | Textract queries, per type of document |
-| The accuracy has not been measured against a set of documents, nor compared with other products | No claim about it is possible | Collect documents with known values during the beta |
+| The accuracy is known only from 19 unseen invoices of 12 companies: the total was right on 16, the sender on 6 ([`EVIDENCE.md`](../EVIDENCE.md#invoices-that-the-rules-had-never-seen-31-december-2026)). The mistakes are corrected, but new layouts will bring new ones | Every invoice has to be compared with its document before the approval | Measure again with 30 new documents, and compare with other products |
 | The invoice rules know English labels and common layouts | Unusual invoices have missing fields, which a person fills in | `document_reader = "bedrock"` asks a model for those |
 | Items of an invoice cannot be corrected on the page | A wrong item stays in the CSV. The sheet has no items | Editable item table |
 | Two deliveries of one event at the same second can add a row twice | A double row in the Google Sheet, both with the same Hermes ID | Reserve the delivery before the row is added |

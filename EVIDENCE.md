@@ -10,7 +10,7 @@ This page lists what has been tested, what has been seen on AWS, and where the r
 
 | Check | Result | How to repeat it |
 |---|---|---|
-| TypeScript unit tests | 373 of 373 pass, on Node.js 22 | `npm run build && npm test` |
+| TypeScript unit tests | 398 of 398 pass, on Node.js 22 | `npm run build && npm test` |
 | TypeScript integration tests (DynamoDB Local and moto) | 27 of 27 pass | `docker compose -f docker-compose.test.yml up -d && npm run test:integration` |
 | Java `admin-service` | 19 of 19 pass, on Java 25 | `cd services/admin-service && mvn test` |
 | Java `replay-service` | 23 of 23 pass, on Java 25 | `cd services/replay-service && mvn test` |
@@ -63,7 +63,43 @@ These runs were made before the invoice review was added.
 
 The rules read 8 of 8 real PDFs right (four companies), compared field by field with the documents. They were adjusted for these same files, so this is not an accuracy rate.
 
-Not seen yet: larger PDFs, a real Google Sheet, and invoices that the rules were not adjusted for. A crash on the way there is [INC-2026-06](INCIDENTS.md).
+Not seen yet: larger PDFs and a real Google Sheet. A crash on the way there is [INC-2026-06](INCIDENTS.md).
+
+### Invoices That the Rules Had Never Seen (31 December 2026)
+
+Ten invoices and receipts in English from nine companies: five real ones, and the five English PDFs from the tests of the open-source project [invoice2data](https://github.com/invoice-x/invoice2data). They were read on a computer with the code that was live on AWS, and compared with the documents.
+
+| Field | Right in the first run | After the rules were corrected |
+|---|---|---|
+| Total | 7 of 10 (1 wrong, 2 missing) | 10 of 10 |
+| Date | 9 of 10 | 10 of 10 |
+| Invoice number | 6 of 9 | 9 of 9 |
+| Currency | 7 of 10 | 10 of 10 |
+| Sender | 4 of 10 | 8 of 10, the other two are marked as unsure |
+| All of them | 1 of 10 | 8 of 10 |
+
+**The first run is the honest number.** The second column says only that these mistakes are corrected, because the rules now know these layouts. Ten documents are also too few for a rate. Invoices in Dutch, French and German are not supported: five of six were reported as `general`, one as an invoice without a number, date and total.
+
+The items of a till slip are still not read. Its total is compared with the net total and the taxes instead.
+
+**Second run, with other documents and the corrected rules (live on 31 December 2026, 18:01 to 21:27 UTC).** 16 new invoices and receipts, 9 of them in layouts that the rules had never seen (four layouts of three companies, six of the files from one shop), 7 in layouts that they knew.
+
+| Field | New layouts | Known layouts |
+|---|---|---|
+| Total | 9 of 9 | 7 of 7 |
+| Date | 8 of 9 | 7 of 7 |
+| Invoice number | 7 of 7 | 7 of 7 |
+| Currency | 8 of 9 | 7 of 7 |
+| Sender | 2 of 9 | 5 of 7 |
+| All of them | 1 of 9 | 5 of 7 |
+
+The sender was the main problem: the six files of the shop have the words "Tax Invoice" next to the label of the seller, and the rules took them as the name, without a warning.
+
+The rules were corrected again, and since 31 December 2026, 21:27 UTC, they are live. With them, the sender is right on all 16 of these files, and marked as unsure on 2. This is not a measurement: the corrections were made with these files, so it only shows that the mistakes are gone.
+
+The rules of the second run also read 160 invoices of the synthetic dataset [Scanned Invoices OCR](https://huggingface.co/datasets/GenerateRealData/scanned-invoices-ocr) by GenerateRealData (CC BY 4.0), 20 from each of its 8 layouts, as PDFs with text. Total, date, number, currency, taxes and items were right on 160 of 160. The sender and the customer were right on none, because of headings such as "B I L L TO" and a logo with initials.
+
+After corrections that looked at only 4 of the 8 layouts, every field was right on the 80 invoices of the other 4. These documents come from one generator and are cleaner than real ones, so this shows that the corrections are general, not how often real invoices are read right.
 
 ### Load, Failures and Recovery on AWS (31 December 2026)
 

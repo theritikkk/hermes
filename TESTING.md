@@ -8,7 +8,7 @@ Hermes ships tests across three programming languages in the monorepo. This guid
 
 | Language / Runtime | Location | Framework | Verified Test Count | Run Command |
 |---|---|---|:---:|---|
-| **TypeScript, unit** | `shared/*`, `services/*` | Node.js built-in `node:test` via `tsx` | **373 tests** | `npm test` |
+| **TypeScript, unit** | `shared/*`, `services/*` | Node.js built-in `node:test` via `tsx` | **398 tests** | `npm test` |
 | **TypeScript, integration** | `*.integration.test.ts` | the same, with DynamoDB Local and moto | **27 tests** | `npm run test:integration` |
 | **Java 25 (Spring Boot)** | `services/admin-service`, `services/replay-service` | JUnit 5 + Mockito + JaCoCo | **42 tests** (19 + 23) | `mvn test` (per service) |
 | **Python 3** | `services/ai-workers` | `pytest` | **9 tests** | `pytest -v` |

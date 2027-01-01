@@ -11,12 +11,14 @@ const line = (Text: string, Page?: number, Confidence = 99) => ({ BlockType: 'LI
 const page = { BlockType: 'PAGE' };
 
 /** A PDF with these lines, each at its own height, and optionally a picture. */
-async function pdf(lines: string[][] = [], picture = true): Promise<Uint8Array> {
+async function pdf(...pages: string[][][]): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
-  const paper = doc.addPage();
-  lines.forEach((columns, row) =>
-    columns.forEach((text, column) => paper.drawText(text, { x: 40 + column * 200, y: 700 - row * 30, size: 12 })));
-  if (picture) paper.drawImage(await doc.embedPng(DOT), { x: 0, y: 0, width: 500, height: 500 });
+  for (const lines of pages.length > 0 ? pages : [[]]) {
+    const paper = doc.addPage();
+    lines.forEach((columns, row) =>
+      columns.forEach((text, column) => paper.drawText(text, { x: 40 + column * 200, y: 700 - row * 30, size: 12 })));
+    paper.drawImage(await doc.embedPng(DOT), { x: 0, y: 0, width: 500, height: 500 });
+  }
   return doc.save();
 }
 const DOT = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -124,6 +126,19 @@ describe('ocr worker', () => {
     assert.equal(client.mock.callCount(), 0);
     assert.equal(result.engine, 'pdf-text');
     assert.equal(sent(s3, 1).input.Body, 'Asha Traders   TAX INVOICE\nTotal   1,062.00');
+  });
+
+  test('one page that is a picture gets a note, but half of the pages have to be looked at', async () => {
+    const client = textract({ JobId: 'job' }, { JobStatus: 'SUCCEEDED', Blocks: [page] });
+    const text = [['B I L L T O', 'A C C O U N T'], ['A B C Traders Ltd']];
+    file = await pdf(text, text, []);
+    const result = await ocr(input('pdf'));
+    assert.equal(result.engine, 'pdf-text');
+    assert.match(sent(s3, 1).input.Body, /^BILL TO   ACCOUNT\nA B C Traders Ltd\n[^]*\n\n\[Page 3 is a picture and was not read\.\]$/);
+    assert.equal(client.mock.callCount(), 0);
+
+    file = await pdf(text, []);
+    assert.equal((await ocr(input('pdf'))).engine, 'amazon-textract');
   });
 
   test('with a model instead of Textract', async () => {

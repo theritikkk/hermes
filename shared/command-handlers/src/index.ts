@@ -5,6 +5,12 @@ import {
   FailExecutionCommand,
   CompensateStepCommand,
   ReplayExecutionCommand,
+  ReviewDocumentCommand,
+  RequestDeliveryCommand,
+  RecordDeliveryCommand,
+  Correction,
+  INVOICE_FIELDS,
+  InvoiceField,
   CompensationAction,
   EventTypes,
   WorkflowExecutionAggregate,
@@ -15,9 +21,12 @@ import {
   TenantIsolationError,
   applyAssetEvent,
   applyWorkflowEvent,
+  blockingChecks,
   compensationFor,
   getWorkflowDefinition,
   initialWorkflowExecution,
+  invoiceKey,
+  toInvoiceRecord,
 } from '@hermes/domain';
 import {
   AppendEventInput,
@@ -331,6 +340,152 @@ function reusableSteps(
       (source.status === 'FAILED' && compensationFor(definition, name)),
   );
   return missing === -1 ? before : before.slice(0, missing);
+}
+
+export class ReviewRefusedError extends Error {
+  constructor(
+    readonly reason: 'not_found' | 'invalid' | 'conflict',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** Reserves an invoice for one document. Returns the document that already has it, if any. */
+export type ClaimInvoice = (input: {
+  tenantId: string;
+  key: string;
+  executionId: string;
+  s3Key: string;
+}) => Promise<{ executionId: string; fileName: string } | undefined>;
+
+/**
+ * Records a person's decision about an invoice. An approval also asks for the
+ * delivery to other systems, in the same transaction, and is final because of that.
+ *
+ * Not retried after a conflict: someone else has just decided, and the caller has
+ * to see that first.
+ */
+export async function handleReviewDocument(
+  command: ReviewDocumentCommand,
+  deps: CommandHandlerDeps & { claimInvoice: ClaimInvoice },
+): Promise<CommandResult> {
+  const execution = await loadExecution(command, deps);
+  if (execution.version === 0) throw new ReviewRefusedError('not_found', 'execution not found');
+
+  const output = execution.steps.extract?.output ?? {};
+  if (execution.status !== 'COMPLETED' || !Array.isArray(output.fields)) {
+    throw new ReviewRefusedError('conflict', 'This document has no invoice fields to review.');
+  }
+  const { decision, reason, reviewedBy } = command;
+  if (execution.review?.decision === 'approved') {
+    if (decision === 'approved') return unchanged(execution);
+    throw new ReviewRefusedError('conflict', 'This invoice is already approved.');
+  }
+
+  const read = output.fields as InvoiceField[];
+  const fields = command.fields === undefined ? read : parseFields(command.fields);
+  const append = appender(execution);
+  const review = { decision, reviewedBy, reason, fields, corrections: corrections(read, fields) };
+
+  if (decision === 'rejected') {
+    append(EventTypes.DocumentReviewed, review);
+    return commit(execution, append, deps);
+  }
+
+  const problems = blockingChecks(output.classification as string, fields);
+  if (problems.length > 0) {
+    throw new ReviewRefusedError('invalid', problems.map((problem) => problem.message).join(' '));
+  }
+  const { tenantId, executionId, s3Key } = execution;
+  const other = await deps.claimInvoice({ tenantId, key: invoiceKey(fields)!, executionId, s3Key });
+  if (other) {
+    throw new ReviewRefusedError('conflict', `The same invoice is already approved, from ${other.fileName}.`);
+  }
+  const invoice = toInvoiceRecord(fields);
+  append(EventTypes.DocumentReviewed, { ...review, invoice });
+  append(EventTypes.DeliveryRequested, {
+    invoice, fileName: s3Key.split('/').pop(), requestedBy: reviewedBy,
+  });
+  return commit(execution, append, deps);
+}
+
+/** Asks for the delivery again. The connector skips an invoice that did arrive. */
+export async function handleRequestDelivery(
+  command: RequestDeliveryCommand,
+  deps: CommandHandlerDeps,
+): Promise<CommandResult> {
+  return retryOnConflict(async () => {
+    const execution = await loadExecution(command, deps);
+    if (execution.version === 0) throw new ReviewRefusedError('not_found', 'execution not found');
+    if (!execution.review?.invoice) {
+      throw new ReviewRefusedError('conflict', 'This invoice is not approved.');
+    }
+    if (execution.delivery?.status === 'delivered') return unchanged(execution);
+
+    const append = appender(execution);
+    append(EventTypes.DeliveryRequested, {
+      invoice: execution.review.invoice,
+      fileName: execution.s3Key.split('/').pop(),
+      requestedBy: command.requestedBy,
+    });
+    return commit(execution, append, deps);
+  });
+}
+
+export async function handleRecordDelivery(
+  command: RecordDeliveryCommand,
+  deps: CommandHandlerDeps,
+): Promise<CommandResult> {
+  return retryOnConflict(async () => {
+    const execution = await loadExecution(command, deps);
+    const { target, status, reference, error } = command;
+    // The event that asked for the delivery can arrive twice.
+    if (execution.delivery?.status !== 'requested') return unchanged(execution);
+
+    const append = appender(execution);
+    append(EventTypes.DeliveryRecorded, { target, status, reference, error });
+    return commit(execution, append, deps);
+  });
+}
+
+const MAX_FIELDS = 40;
+const MAX_FIELD_LENGTH = 300;
+
+/** The fields a person sent, or a refusal. A field without a value counts as removed. */
+function parseFields(input: unknown): InvoiceField[] {
+  const text = (value: unknown) =>
+    typeof value === 'string' && value.length <= MAX_FIELD_LENGTH ? value.trim() : undefined;
+  if (!Array.isArray(input) || input.length > MAX_FIELDS) {
+    throw new ReviewRefusedError('invalid', `fields must be a list of up to ${MAX_FIELDS} fields.`);
+  }
+  return input.flatMap((field): InvoiceField[] => {
+    const name = INVOICE_FIELDS.find((known) => known === field?.name);
+    const value = text(field?.value);
+    if (!name || value === undefined) {
+      throw new ReviewRefusedError('invalid', `Each field needs a known name and a text of up to ${MAX_FIELD_LENGTH} characters.`);
+    }
+    const label = text(field.label);
+    return value ? [{ name, value, ...(label && { label }) }] : [];
+  });
+}
+
+/** What the person changed, for the audit trail. */
+function corrections(before: InvoiceField[], after: InvoiceField[]): Correction[] {
+  const changes: Correction[] = [];
+  for (const name of INVOICE_FIELDS) {
+    const rest = after.filter((field) => field.name === name);
+    for (const old of before.filter((field) => field.name === name)) {
+      // Several taxes can have the same name, so the label counts too.
+      const at = rest.findIndex((field) => field.label === old.label);
+      const [match] = at === -1 ? [] : rest.splice(at, 1);
+      if (match?.value !== old.value) {
+        changes.push({ name, label: old.label, from: old.value, to: match?.value });
+      }
+    }
+    changes.push(...rest.map(({ label, value }) => ({ name, label, to: value })));
+  }
+  return changes;
 }
 
 // ---------------------------------------------------------------------------

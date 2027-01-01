@@ -25,7 +25,7 @@ One page, one execution, all four steps:
 
 Textract is the price of a document. Everything Hermes adds around it is about $0.06 per hundred documents.
 
-Text files (`.txt`) are read without Textract, so they cost about $0.56 per 1,000.
+Text files (`.txt`) and PDFs that contain their text are read without Textract, so they cost about $0.56 per 1,000, also with invoice fields. An approval adds a few events, so an approved invoice of this kind stays below $1 per 1,000 by the same calculation (not measured).
 
 ### Each month, with or without documents
 
@@ -62,7 +62,7 @@ A new AWS account also gets 1,000 pages of text and 100 pages of invoice fields 
 
 So Hermes costs roughly a tenth of them **in service charges**. What that number leaves out:
 
-- **They do more.** Custom fields and templates, email inboxes, connections to Google Sheets, Zapier and accounting software, and customer support. Hermes reads a fixed set of invoice and receipt fields and exports CSV.
+- **They do more.** Custom fields and templates, email inboxes, connections to Google Sheets, Zapier and accounting software, and customer support. Hermes reads a fixed set of invoice and receipt fields, and exports to CSV, one Google Sheet and webhooks.
 - **Someone has to run Hermes**: deploy it, watch the alarms, invite users.
 - **Longer documents** cost Hermes per page. Docparser charges one credit for up to 5 pages, so for 5-page invoices the gap shrinks to about $62 against $159.
 - **Accuracy has not been compared.** Try the same documents in both before choosing.

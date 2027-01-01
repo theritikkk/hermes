@@ -28,14 +28,16 @@ const FIELDS = {
   purchaseOrder: 'Purchase order',
   vendor: 'From',
   customer: 'To',
+  currency: 'Currency',
   subtotal: 'Subtotal',
   tax: 'Tax',
   total: 'Total',
   amountDue: 'Amount due',
 };
 const ITEM_COLUMNS = { description: 'Item', quantity: 'Quantity', unitPrice: 'Unit price', amount: 'Amount' };
-/** Below this, the page asks the user to check a value. */
-const SURE = 80;
+/** Shown as empty boxes when they were not found, so that a person can fill them in. */
+const EXPECTED = ['number', 'date', 'dueDate', 'vendor', 'subtotal', 'tax', 'total'];
+const REVIEW_STATUS = { approved: ['Approved', 'done'], rejected: ['Rejected', 'failed'] };
 const STEP_STATUS = { completed: ['Done', 'done'], failed: ['Failed', 'failed'] };
 
 /** A problem to show to the user as it is. */
@@ -68,6 +70,12 @@ async function cognito(action, input) {
   if (response.ok) return body;
 
   const type = (body.__type ?? '').split('#').pop();
+  if (action === 'ForgotPassword' && (type === 'NotAuthorizedException' || type === 'InvalidParameterException')) {
+    // The temporary password was never replaced, or the address is not confirmed.
+    throw new UserError('This password cannot be reset here. Use the one from your invitation mail, or ask the person who invited you.');
+  }
+  if (type === 'CodeMismatchException') throw new UserError('This code is wrong. Check it, or request a new one.');
+  if (type === 'ExpiredCodeException') throw new UserError('This code is no longer valid. Go back and request a new one.');
   if (type === 'NotAuthorizedException' || type === 'UserNotFoundException') {
     // Cognito says so when a temporary password is over a week old.
     throw new UserError(
@@ -108,7 +116,12 @@ function claims() {
 let challenge; // set while a new user has to replace the temporary password
 
 onSubmit('sign-in-form', async ({ email, password }) => {
-  const username = email.trim().toLowerCase();
+  await signIn(toUsername(email), password);
+});
+
+const toUsername = (email) => email.trim().toLowerCase();
+
+async function signIn(username, password) {
   const answer = await cognito('InitiateAuth', {
     AuthFlow: 'USER_PASSWORD_AUTH',
     AuthParameters: { USERNAME: username, PASSWORD: password },
@@ -120,7 +133,7 @@ onSubmit('sign-in-form', async ({ email, password }) => {
   if (!answer.AuthenticationResult) throw new Error(`Unexpected challenge ${answer.ChallengeName}`);
   session.set(answer.AuthenticationResult);
   start();
-});
+}
 
 onSubmit('new-password-form', async ({ password, repeat }) => {
   if (password !== repeat) throw new UserError('The two passwords are different.');
@@ -131,6 +144,27 @@ onSubmit('new-password-form', async ({ password, repeat }) => {
   });
   session.set(answer.AuthenticationResult);
   start();
+});
+
+let resetting; // whose password is being reset
+
+$('forgot').addEventListener('click', () => {
+  $('forgot-password-form').elements.email.value = $('sign-in-form').elements.email.value;
+  showOnly('forgot-password');
+});
+for (const button of document.querySelectorAll('.back')) button.addEventListener('click', () => showOnly('sign-in'));
+
+onSubmit('forgot-password-form', async ({ email }) => {
+  resetting = toUsername(email);
+  await cognito('ForgotPassword', { Username: resetting });
+  $('reset-email').textContent = resetting;
+  showOnly('reset-password');
+});
+
+onSubmit('reset-password-form', async ({ code, password, repeat }) => {
+  if (password !== repeat) throw new UserError('The two passwords are different.');
+  await cognito('ConfirmForgotPassword', { Username: resetting, ConfirmationCode: code.trim(), Password: password });
+  await signIn(resetting, password);
 });
 
 $('sign-out').addEventListener('click', () => {
@@ -271,7 +305,10 @@ async function uploadOne(file) {
 let executions = [];
 let pollTimer;
 
-window.addEventListener('hashchange', () => session.get() && refresh());
+window.addEventListener('hashchange', () => {
+  decided = undefined;
+  if (session.get()) refresh();
+});
 
 const openDocument = () => location.hash.match(/^#\/documents\/([\w-]+)$/)?.[1];
 
@@ -343,7 +380,7 @@ function renderList() {
       const type = row.output?.classification;
       link.append(
         element('span', fileName(row), 'file'),
-        statusLabel(STATUS, row.status),
+        listStatus(row),
         element('span', [when(row.startedAt), type && typeName(type)].filter(Boolean).join(', '), 'when muted small'),
       );
       const item = element('li');
@@ -353,17 +390,28 @@ function renderList() {
   );
 }
 
+/** The fields as a person corrected them, or as they were read. */
+const fieldsOf = (execution) => execution.review?.fields ?? execution.output?.fields ?? [];
+
+function listStatus(row) {
+  if (row.review) return statusLabel(REVIEW_STATUS, row.review.decision);
+  if (row.status === 'COMPLETED' && row.output?.fields) return element('span', 'To review', 'busy');
+  return statusLabel(STATUS, row.status);
+}
+
 /** One row for each finished document, of all pages of the list. */
 $('list-csv').addEventListener('click', async () => {
   $('list-csv').disabled = true;
   try {
     while (!$('more').hidden) await loadMore();
     const rows = executions.filter((e) => e.status === 'COMPLETED').map((execution) => {
-      const { classification, fields = [] } = execution.output ?? {};
+      const { classification, checks = [] } = execution.output ?? {};
+      const fields = fieldsOf(execution);
+      const open = execution.review ? '' : checks.map((check) => check.message).join(' ');
       const valuesOf = (name) => fields.filter((f) => f.name === name).map((f) => f.value).join(' + ');
-      return [fileName(execution), execution.startedAt, typeName(classification ?? 'general'), ...Object.keys(FIELDS).map(valuesOf)];
+      return [fileName(execution), execution.startedAt, typeName(classification ?? 'general'), ...Object.keys(FIELDS).map(valuesOf), REVIEW_STATUS[execution.review?.decision]?.[0], open];
     });
-    saveCsv('documents.csv', [['File', 'Uploaded', 'Type', ...Object.values(FIELDS)], ...rows]);
+    saveCsv('documents.csv', [['File', 'Uploaded', 'Type', ...Object.values(FIELDS), 'Decision', 'Please check'], ...rows]);
   } catch (error) {
     if (error instanceof SignedOutError) signOut();
     else $('problems').replaceChildren(element('li', explain(error)));
@@ -386,6 +434,7 @@ async function refreshDocument(executionId) {
     renderDocument({ status: 'RUNNING' }, waiting ? 'Processing' : 'This document does not exist.');
     return waiting;
   }
+  if (execution.review?.decision === decided?.decision) decided = undefined;
   renderDocument(execution);
 
   const read = execution.steps?.ocr?.status === 'completed' && !execution.compensationStatus;
@@ -400,7 +449,9 @@ async function refreshDocument(executionId) {
       shownText = executionId;
     }
   }
-  return execution.status === 'RUNNING';
+  // After a while without an answer, somebody has to look at the dead-letter queue.
+  const delivering = execution.delivery?.status === 'requested' && Date.now() - Date.parse(execution.updatedAt) < 120_000;
+  return execution.status === 'RUNNING' || decided?.executionId === executionId || delivering;
 }
 
 function renderDocument(execution, message) {
@@ -465,18 +516,49 @@ $('retry').addEventListener('click', async () => {
   }
 });
 
+/** A decision that was sent and that the API does not show yet. */
+let decided;
+
 function renderFields(execution) {
-  const { fields = [], lineItems = [], lineItemsLeftOut, fieldsSkipped } = execution.output ?? {};
-  $('fields').hidden = fields.length + lineItems.length === 0 && !fieldsSkipped;
+  const { lineItems = [], lineItemsLeftOut, fieldsSkipped, checks = [] } = execution.output ?? {};
+  const fields = fieldsOf(execution);
+  const { review, delivery } = execution;
+  const editable = Boolean(execution.output?.fields) && review?.decision !== 'approved' && !decided;
+
+  $('fields').hidden = !execution.output?.fields && !fieldsSkipped;
   $('fields-skipped').textContent = fieldsSkipped
     ? `${fieldsSkipped}.`
     : lineItemsLeftOut ? `The first ${lineItems.length} items. ${lineItemsLeftOut} more are only in the text.` : '';
   $('fields-csv').hidden = Boolean(fieldsSkipped);
 
+  $('checks').replaceChildren(
+    ...(review ? [] : checks).map(({ message, executionId }) => {
+      const item = element('li', `Please check: ${message} `, 'busy');
+      if (executionId) {
+        const link = element('a', 'Open it');
+        link.href = `#/documents/${executionId}`;
+        item.append(link);
+      }
+      return item;
+    }),
+  );
+
+  const missing = EXPECTED.filter((name) => !fields.some((field) => field.name === name));
+  const order = Object.keys(FIELDS);
+  const shown = [...fields, ...(editable ? missing.map((name) => ({ name, value: '' })) : [])]
+    .sort((x, y) => order.indexOf(x.name) - order.indexOf(y.name));
   $('field-table').replaceChildren(
-    ...fields.map((field) => {
-      const value = element('td', field.value);
-      if (field.confidence < SURE) value.append(element('span', ' Please check', 'busy small'));
+    ...shown.map((field) => {
+      const value = element('td', editable ? undefined : field.value);
+      if (editable) {
+        const input = element('input', undefined, !review && checks.some((check) => check.field === field.name) ? 'busy' : '');
+        input.value = field.value;
+        input.maxLength = 300;
+        input.setAttribute('aria-label', fieldTitle(field));
+        input.dataset.name = field.name;
+        if (field.label) input.dataset.label = field.label;
+        value.append(input);
+      }
       return tableRow(element('th', fieldTitle(field)), value);
     }),
   );
@@ -487,12 +569,76 @@ function renderFields(execution) {
     ...lineItems.map((item) => tableRow(...columns.map((name) => element('td', item[name] ?? '', style(name))))),
   );
 
+  $('review-problem').hidden = true;
+  $('review-actions').hidden = !editable;
+  $('reject').hidden = Boolean(review);
+  $('review').replaceChildren(...reviewText(execution));
+  $('deliver').hidden = !['failed', 'not_configured'].includes(delivery?.status);
+
   $('fields-csv').onclick = () => saveCsv(`${fileName(execution)}.csv`, [
     ...fields.map((field) => [fieldTitle(field), field.value]),
     ...(lineItems.length ? [[], columns.map((name) => ITEM_COLUMNS[name])] : []),
     ...lineItems.map((item) => columns.map((name) => item[name])),
   ]);
 }
+
+/** Who decided what, and where the invoice went. */
+function reviewText({ review, delivery }) {
+  if (decided) return ['Saving your decision'];
+  if (!review) return [];
+  const count = review.corrections?.length ?? 0;
+  const text = [
+    statusLabel(REVIEW_STATUS, review.decision),
+    ` on ${when(review.reviewedAt)}${count ? `, with ${count} ${count === 1 ? 'correction' : 'corrections'}` : ''}. `,
+  ];
+  if (delivery?.status === 'requested') text.push('Sending it to Google Sheets.');
+  if (delivery?.status === 'not_configured') text.push('It is saved in Hermes. To copy it to a Google Sheet, connect one first.');
+  if (delivery?.status === 'failed') text.push(element('span', `Not sent: ${delivery.error}`, 'error'));
+  if (delivery?.status === 'delivered') {
+    const link = element('a', 'It is in your Google Sheet');
+    link.href = delivery.reference;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    text.push(link, '.');
+  }
+  return text;
+}
+
+async function decide(decision) {
+  const executionId = openDocument();
+  const fields = [...$('field-table').querySelectorAll('input')]
+    .map(({ value, dataset }) => ({ name: dataset.name, label: dataset.label, value: value.trim() }))
+    .filter((field) => field.value);
+  await act(async () => {
+    await api(`/executions/${executionId}/review`, { decision, fields });
+    decided = { executionId, decision };
+  });
+}
+
+/** Runs one of the buttons below the fields. What the user typed stays if it fails. */
+async function act(action) {
+  const buttons = ['approve', 'reject', 'deliver'].map($);
+  for (const button of buttons) button.disabled = true;
+  try {
+    await action();
+    await refresh();
+  } catch (error) {
+    if (error instanceof SignedOutError) return signOut();
+    $('review-problem').textContent = explain(error);
+    $('review-problem').hidden = false;
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
+}
+
+$('approve').addEventListener('click', () => decide('approved'));
+$('reject').addEventListener('click', () => decide('rejected'));
+$('deliver').addEventListener('click', () =>
+  act(async () => {
+    await api(`/executions/${openDocument()}/deliveries`, {});
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS)); // the API shows it a moment later
+  }),
+);
 
 /** Taxes go by the name on the document, because there can be several. */
 const fieldTitle = ({ name, label }) => (name === 'tax' && label ? label : FIELDS[name] ?? name);
@@ -510,7 +656,7 @@ $('download').addEventListener('click', () =>
 // ------------------------------------------------------------------- helpers
 
 function showOnly(id) {
-  for (const page of ['sign-in', 'new-password', 'app']) $(page).hidden = page !== id;
+  for (const page of ['sign-in', 'new-password', 'forgot-password', 'reset-password', 'app']) $(page).hidden = page !== id;
   $(id).querySelector('input:not([hidden])')?.focus();
 }
 

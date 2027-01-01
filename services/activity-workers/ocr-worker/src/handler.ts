@@ -8,7 +8,9 @@ import {
 } from '@aws-sdk/client-textract';
 import { DEFAULT_TENANT_ID, extractedTextKey } from '@hermes/domain';
 import { runActivity, ActivityInput, NonRetryableError } from '@hermes/activity-runner';
+import { transcribe, usesBedrock } from '@hermes/bedrock';
 import { jobResult, readingFile, textract } from '@hermes/textract';
+import { pdfText } from './pdf-text';
 
 const PREVIEW_CHARACTERS = 500;
 
@@ -16,10 +18,12 @@ const s3 = new S3Client({});
 
 interface Extraction {
   text: string;
-  engine: 'amazon-textract' | 'plain-text';
+  engine: 'amazon-textract' | 'plain-text' | 'pdf-text' | 'amazon-bedrock';
   pageCount: number;
   /** Textract's average confidence over all lines, 0 to 100. */
   confidence?: number;
+  /** The model stopped before the end of a long document. */
+  textCut?: boolean;
 }
 
 /**
@@ -30,7 +34,7 @@ export async function ocr(input: ActivityInput): Promise<Record<string, unknown>
   const { s3Key, executionId, tenantId = DEFAULT_TENANT_ID } = input;
   if (!s3Key) throw new NonRetryableError('s3Key is required for ocr');
 
-  const { text, ...extraction } = await extract(s3Key, executionId, input.priorOutput?.detectedType);
+  const { text, ...extraction } = await extract(s3Key, executionId, input.priorOutput);
 
   const textKey = extractedTextKey(tenantId, executionId);
   await s3.send(
@@ -53,12 +57,29 @@ export async function ocr(input: ActivityInput): Promise<Record<string, unknown>
   };
 }
 
-async function extract(s3Key: string, executionId: string, type: unknown): Promise<Extraction> {
+async function extract(
+  s3Key: string,
+  executionId: string,
+  checked: ActivityInput['priorOutput'] = {},
+): Promise<Extraction> {
+  const type = checked.detectedType;
+  const pageCount = Number(checked.pageCount ?? 1);
   const Bucket = bucket('RAW_BUCKET');
 
   if (type === 'txt' || type === 'csv') {
     const { Body } = await s3.send(new GetObjectCommand({ Bucket, Key: s3Key }));
     return { text: await Body!.transformToString(), engine: 'plain-text', pageCount: 1 };
+  }
+  if (type === 'pdf') {
+    // Most invoices that are sent by mail have their text inside. That is exact and free.
+    const pages = await pdfText(await download(Bucket, s3Key));
+    if (pages) return { text: pages.join('\n\n'), engine: 'pdf-text', pageCount: pages.length };
+  }
+  if (usesBedrock()) {
+    const { text, cut } = await transcribe({ bytes: await download(Bucket, s3Key), type: type as string });
+    return {
+      text, engine: 'amazon-bedrock', pageCount, ...(cut && { textCut: true }),
+    };
   }
 
   const S3Object = { Bucket, Name: s3Key };
@@ -69,6 +90,11 @@ async function extract(s3Key: string, executionId: string, type: unknown): Promi
     );
     return fromBlocks(Blocks ?? []);
   });
+}
+
+async function download(Bucket: string, Key: string): Promise<Uint8Array> {
+  const { Body } = await s3.send(new GetObjectCommand({ Bucket, Key }));
+  return Body!.transformToByteArray();
 }
 
 async function detectInPdf(

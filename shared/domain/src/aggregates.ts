@@ -1,5 +1,7 @@
 import {
   AssetAggregate,
+  DeliveryRecordedPayload,
+  DocumentReviewedPayload,
   EventEnvelope,
   EventTypes,
   WorkflowExecutionAggregate,
@@ -121,6 +123,16 @@ export function applyWorkflowEvent(
           completed: addOnce(state.compensation.completed, event.payload.stepName as string),
         },
       };
+    case EventTypes.DocumentReviewed: {
+      const { decision, invoice } = event.payload as unknown as DocumentReviewedPayload;
+      return { ...next, review: { decision, invoice } };
+    }
+    case EventTypes.DeliveryRequested:
+      return { ...next, delivery: { status: 'requested' } };
+    case EventTypes.DeliveryRecorded: {
+      const { status } = event.payload as unknown as DeliveryRecordedPayload;
+      return { ...next, delivery: { status } };
+    }
     default:
       return next;
   }

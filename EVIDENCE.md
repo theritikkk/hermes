@@ -10,8 +10,8 @@ This page lists what has been tested, what has been seen on AWS, and where the r
 
 | Check | Result | How to repeat it |
 |---|---|---|
-| TypeScript unit tests | 314 of 314 pass, on Node.js 22 | `npm run build && npm test` |
-| TypeScript integration tests (DynamoDB Local and moto) | 24 of 24 pass | `docker compose -f docker-compose.test.yml up -d && npm run test:integration` |
+| TypeScript unit tests | 371 of 371 pass, on Node.js 22 | `npm run build && npm test` |
+| TypeScript integration tests (DynamoDB Local and moto) | 27 of 27 pass | `docker compose -f docker-compose.test.yml up -d && npm run test:integration` |
 | Java `admin-service` | 19 of 19 pass, on Java 25 | `cd services/admin-service && mvn test` |
 | Java `replay-service` | 23 of 23 pass, on Java 25 | `cd services/replay-service && mvn test` |
 | Python `ai-workers` | 9 of 9 pass | `cd services/ai-workers && PYTHONPATH=. pytest` |
@@ -35,8 +35,35 @@ The smoke test sent a small text invoice through the current version, on Node.js
 | Outbox | All 7 events published, queue and dead-letter queue empty |
 | Lambda | At most 5 functions at once, none throttled (limit of the account: 10) |
 | Status in the API | `COMPLETED` 66 seconds late, so the smoke test failed there. Cause and fix: [INC-2026-05](INCIDENTS.md) |
-| Second run, with the fix | All checks of the smoke test pass. `COMPLETED` 0.6 seconds after the last step. No two updates met in this run, so the fix itself has not been needed yet |
+| Second run, with the fix | All checks of the smoke test pass. `COMPLETED` 0.6 seconds after the last step. No two updates met in this run, so the fix itself was not needed |
 | First PDF | Not read: the free plan of AWS does not include Textract. Failed cleanly after 4 tries, with the reason in the API, no leftovers and an empty dead-letter queue. The code no longer retries this error |
+
+### Three Documents at Once (27 December 2026)
+
+| What | Seen |
+|---|---|
+| Three text invoices at the same moment | All `COMPLETED`, each 0.4 to 0.8 seconds after its last event |
+| Updates that met in one row | 2. Both were repeated at once and nothing was lost, so the fix for INC-2026-05 works |
+| Events | 21 of 21 counted once |
+| Lambda | At most 10 functions at once, none throttled. The limit of the account is now 400 |
+| Web page | Loads over CloudFront, and the API refuses requests without a login |
+
+These runs were made before the invoice review was added.
+
+### Invoices on AWS (27 December 2026)
+
+| What | Seen |
+|---|---|
+| Made-up text invoice | `COMPLETED` after 5.0 seconds, 8 of 8 fields and the item right |
+| Made-up PDF invoice, 1 page | `COMPLETED` after 5.4 seconds, read for free (`pdf-text`), 8 of 8 fields and the item right |
+| `ocr-worker`, first run | 1.1 seconds after a start of 0.4 seconds, 120 of 512 MB |
+| Approval | Stored, delivery `not_configured`, because no Google Sheet is connected |
+| A real invoice of an online shop, uploaded on the web page | All fields and the item right, after the rules were corrected for its layout. A second upload of it was reported as a copy |
+| Made-up PDF in the layout of a food delivery invoice, after more layouts were added | All fields, three taxes and the item right, approved |
+
+The rules read 8 of 8 real PDFs right (four companies), compared field by field with the documents. They were adjusted for these same files, so this is not an accuracy rate.
+
+Not seen yet: larger PDFs, a real Google Sheet, and invoices that the rules were not adjusted for. A crash on the way there is [INC-2026-06](INCIDENTS.md).
 
 ---
 
@@ -44,7 +71,7 @@ The smoke test sent a small text invoice through the current version, on Node.js
 
 | # | What | How | What it should show |
 |---|---|---|---|
-| 1 | Lambda concurrency limit | `aws lambda get-account-settings --region ap-south-1` | 1,000. In August a low limit probably caused the load test failures |
+| 1 | Lambda concurrency limit | `aws lambda get-account-settings --region ap-south-1` | At least 400, as on 27 December 2026. In August a low limit probably caused the load test failures |
 | 2 | Smoke test | `export AUTH_TOKEN=$(./scripts/get-token.sh) && ./scripts/smoke-test.sh` | All checks pass, including 401 without a token |
 | 3 | A real document | Upload an invoice as a PDF or photo on the web page | Text, type, fields, CSV download. The smoke test uses a text file, which does not go through Textract |
 | 4 | A damaged document | Upload a broken PDF, then "Try again" | Reason of the failure, rollback in the history, new linked execution |

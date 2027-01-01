@@ -8,15 +8,18 @@
     "test": "node --import tsx --test src/*.test.ts"
   },
   "dependencies": {
-    "@hermes/activity-runner": "*",
     "@aws-sdk/client-s3": "^3.637.0",
     "@aws-sdk/client-textract": "^3.637.0",
+    "@hermes/activity-runner": "*",
+    "@hermes/bedrock": "*",
     "@hermes/domain": "*",
-    "@hermes/textract": "*"
+    "@hermes/textract": "*",
+    "unpdf": "^3.1.0"
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.143",
     "@types/node": "^20.0.0",
+    "pdf-lib": "^1.17.1",
     "tsx": "^4.0.0",
     "typescript": "^5.5.4"
   }

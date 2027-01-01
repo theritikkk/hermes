@@ -10,12 +10,15 @@ import {
   RBACError,
   UnauthenticatedError,
 } from '@hermes/domain';
-import { ConcurrencyError, DynamoEventStore } from '@hermes/event-store';
+import { ConcurrencyError, DynamoEventStore, claimInvoice } from '@hermes/event-store';
 import {
   ReplayRefusedError,
+  ReviewRefusedError,
   handleRecordStepResult,
   handleRegisterAsset,
   handleReplayExecution,
+  handleRequestDelivery,
+  handleReviewDocument,
 } from '@hermes/command-handlers';
 import { createLogger } from '@hermes/observability';
 import { DeadLetterError, listDeadLetters, purgeDeadLetter, redriveDeadLetter } from './dlq';
@@ -29,6 +32,7 @@ import {
 } from './uploads';
 
 const REPLAY_REFUSED_STATUS = { not_found: 404, not_finished: 409, unknown_step: 400 };
+const REVIEW_REFUSED_STATUS = { not_found: 404, conflict: 409, invalid: 400 };
 
 const eventStore = new DynamoEventStore(process.env.EVENT_STORE_TABLE!);
 
@@ -173,21 +177,57 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     }
 
     // -----------------------------------------------------------------
-    // 4. /dlq: messages that ran out of retries (operators only)
+    // 4. POST /executions/{executionId}/review (approve or reject an invoice)
+    //    POST /executions/{executionId}/deliveries (send an approved one again)
+    // -----------------------------------------------------------------
+    const [, reviewed, action] = path.match(/^\/executions\/([^/]+)\/(review|deliveries)$/) ?? [];
+    if (method === 'POST' && reviewed) {
+      enforceRBAC(auth, 'User');
+
+      const body = JSON.parse(event.body ?? '{}');
+      const target = {
+        tenantId: enforceTenantIsolation(auth, body.tenantId),
+        executionId: reviewed,
+      };
+      if (action === 'deliveries') {
+        await handleRequestDelivery(
+          { commandType: 'RequestDelivery', ...target, requestedBy: auth.userId },
+          { eventStore },
+        );
+        return json(202, { executionId: reviewed });
+      }
+
+      const { decision, fields, reason } = body;
+      if (decision !== 'approved' && decision !== 'rejected') {
+        return json(400, { error: 'decision must be approved or rejected' });
+      }
+      if (reason !== undefined && (typeof reason !== 'string' || reason.length > 500)) {
+        return json(400, { error: 'reason must be a text of up to 500 characters' });
+      }
+      await handleReviewDocument(
+        { commandType: 'ReviewDocument', ...target, decision, fields, reason, reviewedBy: auth.userId },
+        { eventStore, claimInvoice },
+      );
+      log.info('invoice reviewed', { executionId: reviewed, decision });
+      return json(202, { executionId: reviewed, decision });
+    }
+
+    // -----------------------------------------------------------------
+    // 5. /dlq: messages that ran out of retries (operators only)
     // -----------------------------------------------------------------
     if (path === '/dlq' || path.startsWith('/dlq/')) {
       enforceRBAC(auth, 'Admin');
-      const [, , id, action] = path.split('/');
+      const [, , id, operation] = path.split('/');
 
       if (method === 'GET' && !id) {
         return json(200, await listDeadLetters(event.queryStringParameters?.maxMessages));
       }
-      if (method === 'POST' && id && action === 'redrive') {
+      if (method === 'POST' && id && operation === 'redrive') {
         const result = await redriveDeadLetter(id, auth.userId);
         log.info('dead letter sent again', { messageId: id });
         return json(200, result);
       }
-      if (method === 'DELETE' && id && !action) {
+      if (method === 'DELETE' && id && !operation) {
         const { reason } = JSON.parse(event.body ?? '{}');
         const result = await purgeDeadLetter(id, auth.userId, reason);
         log.warn('dead letter discarded', { messageId: id, reason });
@@ -211,6 +251,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     if (err instanceof ReplayRefusedError) {
       return json(REPLAY_REFUSED_STATUS[err.reason], { error: err.message });
+    }
+
+    if (err instanceof ReviewRefusedError) {
+      return json(REVIEW_REFUSED_STATUS[err.reason], { error: err.message });
     }
 
     if (err instanceof DeadLetterError) {

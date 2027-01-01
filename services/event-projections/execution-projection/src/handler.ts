@@ -165,6 +165,22 @@ async function project(detail: EventEnvelope): Promise<void> {
     case EventTypes.CompensationCompleted:
       return projectCompensation(detail, payload.remaining === 0 ? 'COMPENSATED' : 'COMPENSATING');
 
+    case EventTypes.DocumentReviewed: {
+      const { decision, reviewedBy, reason, fields, corrections, invoice } = payload;
+      const review = { decision, reviewedBy, reason, fields, corrections, invoice, reviewedAt: detail.occurredAt };
+      return projectLatest(detail, 'reviewSequence', { review });
+    }
+
+    case EventTypes.DeliveryRequested:
+      return projectLatest(detail, 'deliverySequence', { delivery: { status: 'requested' } });
+
+    case EventTypes.DeliveryRecorded: {
+      const { target, status, reference, error } = payload;
+      return projectLatest(detail, 'deliverySequence', {
+        delivery: { target, status, reference, error, at: detail.occurredAt },
+      });
+    }
+
     case EventTypes.SnapshotCreated:
       return setFields(detail, { lastSnapshotSeq: payload.sequence, lastSnapshotAt: detail.occurredAt });
 
@@ -341,22 +357,28 @@ async function projectStatus(
 }
 
 async function projectCompensation(detail: EventEnvelope, status: string): Promise<void> {
+  await projectLatest(detail, 'compensationSequence', {
+    compensationStatus: status,
+    compensationStep: detail.payload.stepName,
+  });
+}
+
+/** Sets the fields unless a newer event of the same kind, by `sequenceField`, already did. */
+async function projectLatest(
+  detail: EventEnvelope,
+  sequenceField: string,
+  fields: Record<string, unknown>,
+): Promise<void> {
+  const set = {
+    ...fields,
+    [sequenceField]: detail.sequence,
+    updatedAt: detail.occurredAt,
+    lastEventId: detail.eventId,
+  };
   await applyIfNew(() =>
     write(
       new UpdateCommand(
-        guarded(
-          detail,
-          update(executionTable(), executionKey(detail), {
-            set: {
-              compensationStatus: status,
-              compensationStep: detail.payload.stepName,
-              compensationSequence: detail.sequence,
-              updatedAt: detail.occurredAt,
-              lastEventId: detail.eventId,
-            },
-          }),
-          'compensationSequence',
-        ),
+        guarded(detail, update(executionTable(), executionKey(detail), { set }), sequenceField),
       ),
     ),
   );

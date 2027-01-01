@@ -65,7 +65,7 @@ Read models use `TENANT#<tenantId>` / `EXEC#<executionId>`; the index `ByStarted
 
 | Service | Role in Hermes | Why |
 |---|---|---|
-| **Lambda, TypeScript** | All 15 deployed functions | Short, I/O-bound work, no cost while idle, shared `@hermes/*` packages |
+| **Lambda, TypeScript** | All 16 deployed functions | Short, I/O-bound work, no cost while idle, shared `@hermes/*` packages |
 | **Step Functions** | Process manager | Durable retries and a visible run for every document, without servers |
 | **EventBridge** | Event bus and pipe | Starts Step Functions directly, fans out with filters, keeps an archive for replays |
 | **DynamoDB** | Event store and read models | Transactions, a change stream, no connections to manage, pay per request |

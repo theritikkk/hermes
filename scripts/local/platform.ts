@@ -10,7 +10,8 @@
  *   Step Functions           state-machine.ts runs the real workflow template
  *
  * Textract is not real either: sample-textract.ts answers with the same invoice for
- * every PDF and image. TXT and CSV files never go to Textract, so their text is real.
+ * every image and scanned PDF. The text of TXT and CSV files and of PDFs that contain
+ * it is real. sample-sheets.ts stands in for Google Sheets.
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -24,6 +25,7 @@ import { CreateEventBusCommand, EventBridgeClient } from '@aws-sdk/client-eventb
 import { CreateQueueCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { useSampleTextract } from './sample-textract';
+import { startSampleSheets } from './sample-sheets';
 import { runStateMachine, Workers } from './state-machine';
 
 const READ_MODELS = ['EXECUTION', 'WORKFLOW', 'ASSET', 'TENANT', 'METRICS', 'AUDIT'];
@@ -45,6 +47,8 @@ export async function startPlatform(motoUrl: string) {
   useSampleTextract();
 
   const id = randomUUID().slice(0, 8);
+  process.env.ENVIRONMENT = id;
+  const sheets = await startSampleSheets();
   const db = new DynamoDBClient({});
   const s3 = new S3Client({});
 
@@ -79,6 +83,7 @@ export async function startPlatform(motoUrl: string) {
   const compensator = await load('lambda-workers/saga-compensator');
   const deadLetters = await load('lambda-workers/dlq-handler');
   const executionProjection = await load('event-projections/execution-projection');
+  const sheetsConnector = await load('lambda-workers/sheets-connector');
   const usageProjection = await load('event-projections/usage-projection');
   const workers: Workers = {
     validate_worker_arn: await load('activity-workers/validate-worker'),
@@ -97,6 +102,7 @@ export async function startPlatform(motoUrl: string) {
     await executionProjection(event);
     if (detail.eventType !== 'AssetRegistered') await usageProjection(event);
     if (detail.eventType === 'CompensationTriggered') await compensator(event);
+    if (detail.eventType === 'DeliveryRequested') await sheetsConnector(event);
     if (detail.eventType === 'WorkflowExecutionStarted') {
       // The fields that infra/modules/eventbridge-sfn-target passes on.
       const { executionId, workflowName, workflowVersion, assetId, s3Key } = detail.payload;
@@ -151,6 +157,8 @@ export async function startPlatform(motoUrl: string) {
     },
     /** Tests replace one of these to make a step fail. */
     workers,
+    /** The Google Sheet that connect() gives to a tenant. */
+    sheets,
     deliver,
     /** What Lambda does with a message on the dead-letter queue. */
     deadLetter: (record: Record<string, unknown>) => deadLetters({ Records: [record] }),

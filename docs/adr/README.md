@@ -33,6 +33,7 @@ Each ADR follows the format: **Status  Context  Decision  Consequences  Alternat
 | [019](019-saga-compensation.md) | Saga compensation | Accepted |
 | [022](022-ecs-fargate-for-java-apis.md) | ECS Fargate as the runtime for Java API services | Superseded |
 | [023](023-python-ai-workers.md) | Python for AI/ML activity workers | Superseded |
+| [024](024-invoice-review-and-readers.md) | Free reading first, and a person approves | Accepted |
 
 Numbers 020 and 021 were never used. [`DECISIONS.md`](../../DECISIONS.md) in the root is a summary with its own numbers 001 to 005.
 

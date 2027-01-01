@@ -18,7 +18,12 @@ export async function classify(input: ActivityInput): Promise<Record<string, unk
   );
   const text = await Body!.transformToString();
 
-  return { s3Key: input.s3Key, ...classifyText(text), classifier: CLASSIFIER };
+  return {
+    s3Key: input.s3Key,
+    ...classifyText(text),
+    classifier: CLASSIFIER,
+    engine: input.priorOutput?.engine, // the extract step reads text of a PDF for free
+  };
 }
 
 export const handler: Handler = async (event) =>

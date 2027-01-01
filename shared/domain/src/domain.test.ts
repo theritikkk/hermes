@@ -32,8 +32,8 @@ describe('Domain Utility Functions & Key Generators', () => {
     assert.equal(idempotencyKey('exec-200', 'ocr'), 'exec-200#ocr');
   });
 
-  test('EventTypes constants match their names, all 17 of them', () => {
-    assert.equal(Object.keys(EventTypes).length, 17);
+  test('EventTypes constants match their names, all 20 of them', () => {
+    assert.equal(Object.keys(EventTypes).length, 20);
     for (const [key, value] of Object.entries(EventTypes)) assert.equal(key, value);
     assert.equal(EventTypes.AssetRegistered, 'AssetRegistered');
     assert.equal(EventTypes.WorkflowExecutionStarted, 'WorkflowExecutionStarted');

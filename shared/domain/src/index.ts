@@ -1,3 +1,5 @@
+import type { InvoiceField, InvoiceRecord } from './invoice';
+
 export const DEFAULT_TENANT_ID = 'tenant-dev';
 
 export type AggregateType = 'WorkflowExecution' | 'Asset' | 'Idempotency';
@@ -150,6 +152,35 @@ export interface ExecutionRetriedPayload {
   retriedAt: string;
 }
 
+export interface DocumentReviewedPayload {
+  executionId: string;
+  decision: ReviewDecision;
+  reviewedBy: string;
+  reason?: string;
+  /** The fields after the person's corrections. */
+  fields: InvoiceField[];
+  corrections: Correction[];
+  /** Only for an approval. */
+  invoice?: InvoiceRecord;
+}
+
+/** An approved invoice has to reach the tenant's other systems. */
+export interface DeliveryRequestedPayload {
+  executionId: string;
+  invoice: InvoiceRecord;
+  fileName: string;
+  requestedBy: string;
+}
+
+export interface DeliveryRecordedPayload {
+  executionId: string;
+  target: string;
+  status: 'delivered' | 'failed' | 'not_configured';
+  /** Where to find it there, such as the link to a sheet. */
+  reference?: string;
+  error?: string;
+}
+
 export type DomainEvent =
   | EventEnvelope<AssetRegisteredPayload>
   | EventEnvelope<WorkflowExecutionStartedPayload>
@@ -167,7 +198,10 @@ export type DomainEvent =
   | EventEnvelope<NotificationSentPayload>
   | EventEnvelope<ExecutionCancelledPayload>
   | EventEnvelope<ExecutionTimedOutPayload>
-  | EventEnvelope<ExecutionRetriedPayload>;
+  | EventEnvelope<ExecutionRetriedPayload>
+  | EventEnvelope<DocumentReviewedPayload>
+  | EventEnvelope<DeliveryRequestedPayload>
+  | EventEnvelope<DeliveryRecordedPayload>;
 
 export const EventTypes = {
   AssetRegistered: 'AssetRegistered',
@@ -187,6 +221,9 @@ export const EventTypes = {
   ExecutionCancelled: 'ExecutionCancelled',
   ExecutionTimedOut: 'ExecutionTimedOut',
   ExecutionRetried: 'ExecutionRetried',
+  DocumentReviewed: 'DocumentReviewed',
+  DeliveryRequested: 'DeliveryRequested',
+  DeliveryRecorded: 'DeliveryRecorded',
 } as const;
 
 export interface RegisterAssetCommand {
@@ -240,12 +277,54 @@ export interface ReplayExecutionCommand {
   requestedBy?: string;
 }
 
+export type ReviewDecision = 'approved' | 'rejected';
+
+export interface Correction {
+  name: string;
+  label?: string;
+  from?: string;
+  to?: string;
+}
+
+/** A person's decision about an invoice, with the fields as they corrected them. */
+export interface ReviewDocumentCommand {
+  commandType: 'ReviewDocument';
+  tenantId: string;
+  executionId: string;
+  decision: ReviewDecision;
+  /** Checked by the handler. Without it, the fields stay as they were read. */
+  fields?: unknown;
+  reason?: string;
+  reviewedBy: string;
+}
+
+/** Send an approved invoice again, after a delivery that did not work. */
+export interface RequestDeliveryCommand {
+  commandType: 'RequestDelivery';
+  tenantId: string;
+  executionId: string;
+  requestedBy: string;
+}
+
+export interface RecordDeliveryCommand {
+  commandType: 'RecordDelivery';
+  tenantId: string;
+  executionId: string;
+  target: string;
+  status: DeliveryRecordedPayload['status'];
+  reference?: string;
+  error?: string;
+}
+
 export type Command =
   | RegisterAssetCommand
   | RecordStepResultCommand
   | FailExecutionCommand
   | CompensateStepCommand
-  | ReplayExecutionCommand;
+  | ReplayExecutionCommand
+  | ReviewDocumentCommand
+  | RequestDeliveryCommand
+  | RecordDeliveryCommand;
 
 export type ExecutionStatus =
   | 'PENDING'
@@ -278,6 +357,9 @@ export interface WorkflowExecutionAggregate {
   /** Step names in the order they completed. Compensation walks this backwards. */
   completedStepOrder: string[];
   compensation: { triggered: string[]; completed: string[] };
+  /** Absent until a person has decided. */
+  review?: { decision: ReviewDecision; invoice?: InvoiceRecord };
+  delivery?: { status: 'requested' | DeliveryRecordedPayload['status'] };
   version: number;
 }
 
@@ -430,5 +512,6 @@ export function enforceRBAC(auth: AuthContext, requiredRole: Role): void {
 }
 
 export * from './artifacts';
+export * from './invoice';
 export * from './aggregates';
 export * from './workflow-definitions';

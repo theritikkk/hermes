@@ -8,14 +8,14 @@ Hermes ships tests across three programming languages in the monorepo. This guid
 
 | Language / Runtime | Location | Framework | Verified Test Count | Run Command |
 |---|---|---|:---:|---|
-| **TypeScript, unit** | `shared/*`, `services/*` | Node.js built-in `node:test` via `tsx` | **314 tests** | `npm test` |
-| **TypeScript, integration** | `*.integration.test.ts` | the same, with DynamoDB Local and moto | **24 tests** | `npm run test:integration` |
+| **TypeScript, unit** | `shared/*`, `services/*` | Node.js built-in `node:test` via `tsx` | **371 tests** | `npm test` |
+| **TypeScript, integration** | `*.integration.test.ts` | the same, with DynamoDB Local and moto | **27 tests** | `npm run test:integration` |
 | **Java 25 (Spring Boot)** | `services/admin-service`, `services/replay-service` | JUnit 5 + Mockito + JaCoCo | **42 tests** (19 + 23) | `mvn test` (per service) |
 | **Python 3** | `services/ai-workers` | `pytest` | **9 tests** | `pytest -v` |
 | **Terraform** | `infra/environments/dev`, `staging` and the 17 modules they use | `terraform fmt`, `terraform validate` | 2 environments | `./scripts/terraform-validate.sh` |
-| **Lambda bundles** | the 15 deployed functions | loads every zip's code once | 15 bundles | `./scripts/bundle-lambdas.sh` |
+| **Lambda bundles** | the 16 deployed functions | loads every bundle like Lambda does, and reads a PDF | 16 bundles | `./scripts/bundle-lambdas.sh` |
 
-Counted on 23 December 2026. What they cover beyond single functions:
+Counted on 27 December 2026. What they cover beyond single functions:
 
 - **The whole pipeline**: `scripts/local/pipeline.integration.test.ts` sends documents from `POST /uploads` to the result, through the real handlers, the real workflow template and the outbox. It covers success, damaged files, retries with rollback, replays, dead letters and tenant isolation.
 - **Concurrency**: `shared/event-store/src/concurrency.integration.test.ts` lets 100 writers race for one version against DynamoDB Local. One wins. DynamoDB Local never reports a `TransactionConflict`, so `conflict.test.ts` makes one up.
@@ -24,7 +24,7 @@ Counted on 23 December 2026. What they cover beyond single functions:
 
 What runs on GitHub for every pull request: the TypeScript build, unit and integration tests, the bundles, Java, Python, and Terraform validation.
 
-What no automatic test covers: real Textract answers, IAM permissions, EventBridge rules and the pipe, and speed. For those, deploy and run section 3.7 and 3.8.
+What no automatic test covers: real answers of Textract, Bedrock and Google Sheets, IAM permissions, EventBridge rules and the pipe, and speed. For those, deploy and run section 3.7 and 3.8.
 
 `scripts/e2e-validation.ts`, `runtime-worker-tests.ts`, `load-benchmark-suite.ts` and `chaos-load-suite.py` are older simulations with their own copies of the logic. They do not test the product code.
 

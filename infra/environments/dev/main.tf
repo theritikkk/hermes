@@ -67,7 +67,21 @@ variable "max_document_pages" {
 variable "max_expense_pages" {
   type        = number
   default     = 5
-  description = "Longest invoice or receipt whose fields are read. This costs about seven times more per page than reading the text"
+  description = "Longest scanned invoice or receipt whose fields are read. PDFs that contain their text are free and have no such limit"
+}
+variable "document_reader" {
+  type        = string
+  default     = "textract"
+  description = "What reads scans and photos: textract, or bedrock for a model. A PDF that contains its text needs neither"
+  validation {
+    condition     = contains(["textract", "bedrock"], var.document_reader)
+    error_message = "document_reader must be textract or bedrock."
+  }
+}
+variable "bedrock_model_id" {
+  type        = string
+  default     = "global.amazon.nova-2-lite-v1:0"
+  description = "Model or inference profile for document_reader = bedrock. A global profile can process documents outside of aws_region"
 }
 
 locals {
@@ -95,7 +109,26 @@ locals {
     "NotificationSent",
     "ExecutionCancelled",
     "ExecutionTimedOut",
-    "ExecutionRetried"
+    "ExecutionRetried",
+    "DocumentReviewed",
+    "DeliveryRequested",
+    "DeliveryRecorded"
+  ]
+
+  reader_environment = {
+    DOCUMENT_READER  = var.document_reader
+    BEDROCK_MODEL_ID = var.bedrock_model_id
+  }
+  # An inference profile needs access to itself and to the model in every region it uses.
+  reader_statements = var.document_reader != "bedrock" ? [] : [
+    {
+      Effect = "Allow"
+      Action = "bedrock:InvokeModel"
+      Resource = [
+        "arn:aws:bedrock:*::foundation-model/${replace(var.bedrock_model_id, "/^(global|apac|us|eu|jp|in)\\./", "")}",
+        "arn:aws:bedrock:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:inference-profile/${var.bedrock_model_id}"
+      ]
+    }
   ]
 
   # Shared by the step workers: read the file, keep the output, record the step.
@@ -680,15 +713,15 @@ module "ocr_worker_lambda" {
   timeout       = 180 # waits for Textract to finish a PDF
   memory_size   = 512
   dlq_arn       = module.outbox_queue.dlq_arn
-  environment_variables = {
+  environment_variables = merge(local.reader_environment, {
     EVENT_STORE_TABLE = module.event_store.table_name
     RAW_BUCKET        = module.raw_bucket.bucket_name
     ARTIFACT_BUCKET   = module.artifact_bucket.bucket_name
     SERVICE_NAME      = "ocr-worker"
-  }
+  })
   policy_json = jsonencode({
     Version = "2012-10-17"
-    Statement = concat(jsondecode(local.activity_worker_policy).Statement, [
+    Statement = concat(jsondecode(local.activity_worker_policy).Statement, local.reader_statements, [
       {
         # Textract has no resource-level permissions.
         Effect = "Allow"
@@ -729,17 +762,18 @@ module "extract_worker_lambda" {
   handler       = "handler.handler"
   runtime       = "nodejs22.x"
   timeout       = 180 # waits for Textract to finish a PDF
-  memory_size   = 256
+  memory_size   = 512
   dlq_arn       = module.outbox_queue.dlq_arn
-  environment_variables = {
+  environment_variables = merge(local.reader_environment, {
     EVENT_STORE_TABLE = module.event_store.table_name
     RAW_BUCKET        = module.raw_bucket.bucket_name
+    ARTIFACT_BUCKET   = module.artifact_bucket.bucket_name
     MAX_EXPENSE_PAGES = tostring(var.max_expense_pages)
     SERVICE_NAME      = "extract-worker"
-  }
+  })
   policy_json = jsonencode({
     Version = "2012-10-17"
-    Statement = concat(jsondecode(local.activity_worker_policy).Statement, [
+    Statement = concat(jsondecode(local.activity_worker_policy).Statement, local.reader_statements, [
       {
         # Textract has no resource-level permissions.
         Effect = "Allow"
@@ -978,6 +1012,9 @@ module "http_api" {
     "GET /executions/{executionId}/text"    = module.query_api_lambda.function_arn
     "POST /executions/{executionId}/replay" = module.command_api_lambda.function_arn
 
+    "POST /executions/{executionId}/review"     = module.command_api_lambda.function_arn
+    "POST /executions/{executionId}/deliveries" = module.command_api_lambda.function_arn
+
     # Only for users in the Admin group
     "GET /dlq"                      = module.command_api_lambda.function_arn
     "POST /dlq/{messageId}/redrive" = module.command_api_lambda.function_arn
@@ -1141,7 +1178,8 @@ module "webhook_dispatcher_lambda" {
     source = local.event_sources
     "detail-type" = [
       "WorkflowExecutionCompleted",
-      "WorkflowExecutionFailed"
+      "WorkflowExecutionFailed",
+      "DocumentReviewed"
     ]
   })
   event_bus_name = module.event_bus.bus_name
@@ -1158,6 +1196,57 @@ module "webhook_dispatcher_lambda" {
         Effect   = "Allow"
         Action   = ["ssm:GetParameter"]
         Resource = "arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:parameter/hermes/${var.environment}/tenants/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = module.kms.key_arn
+      }
+    ]
+  })
+
+  tags = local.tags
+}
+
+# Adds approved invoices to the tenant's Google Sheet. Does nothing for a tenant
+# without one: the two SSM parameters are set by hand (RUNBOOK.md).
+module "sheets_connector_lambda" {
+  source        = "../../modules/lambda-function"
+  function_name = "${local.prefix}-sheets-connector"
+  filename      = local.placeholder_zip
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
+  timeout       = 60
+  memory_size   = 256
+  dlq_arn       = module.outbox_queue.dlq_arn
+
+  eventbridge_pattern = jsonencode({
+    source        = local.event_sources
+    "detail-type" = ["DeliveryRequested"]
+  })
+  event_bus_name = module.event_bus.bus_name
+
+  environment_variables = {
+    ENVIRONMENT       = var.environment
+    EVENT_STORE_TABLE = module.event_store.table_name
+    SERVICE_NAME      = "sheets-connector"
+  }
+
+  policy_json = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = "ssm:GetParameter"
+        Resource = [
+          "arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:parameter/hermes/${var.environment}/googleServiceAccount",
+          "arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:parameter/hermes/${var.environment}/tenants/*"
+        ]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem", "dynamodb:Query"]
+        Resource = module.event_store.table_arn
       },
       {
         Effect   = "Allow"

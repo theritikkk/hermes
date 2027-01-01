@@ -7,9 +7,12 @@
 | The document type is found with English keyword rules (`classify-worker`) | Other languages and unusual documents are reported as `general` | More rules, or an AI model behind `ai_gateway` |
 | Fields are read only from invoices and receipts | Other documents get text and type | Textract queries, per type of document |
 | The accuracy has not been measured against a set of documents, nor compared with other products | No claim about it is possible | Collect documents with known values during the beta |
+| The invoice rules know English labels and common layouts | Unusual invoices have missing fields, which a person fills in | `document_reader = "bedrock"` asks a model for those |
+| Items of an invoice cannot be corrected on the page | A wrong item stays in the CSV. The sheet has no items | Editable item table |
+| Two deliveries of one event at the same second can add a row twice | A double row in the Google Sheet, both with the same Hermes ID | Reserve the delivery before the row is added |
 | `npm run local` uses a sample answer in place of Textract | Recognition cannot be judged locally | Test on AWS |
 | One tenant per invited group; accounts are created by an admin | No public sign-up | Add sign-up, a limit for each account and AWS WAF first |
-| The current version has not been deployed or load tested | Speed on AWS is unknown | [`EVIDENCE.md`](../EVIDENCE.md#to-record-again-on-aws) |
+| Not load tested on AWS. The most so far was three documents at once | Speed under load is unknown | [`EVIDENCE.md`](../EVIDENCE.md#to-record-again-on-aws) |
 | New AWS accounts can have a Lambda concurrency limit of 10 | HTTP 503 with a few users at once | Request 1,000 before inviting people |
 
 ## Lambda: Node.js 22 until May 2027

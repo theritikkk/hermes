@@ -287,3 +287,9 @@ export {
   shouldCreateSnapshot,
   type AggregateSnapshot,
 } from './snapshot';
+export {
+  claimInvoice,
+  recordInvoiceCopy,
+  type InvoiceCopy,
+  type KnownCopy,
+} from './invoice-index';

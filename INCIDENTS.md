@@ -2,7 +2,7 @@
 
 This document contains post-mortem write-ups documenting architectural failure modes discovered during development, integration testing, and infrastructure hardening. These write-ups illustrate system debugging, resilience engineering, and architectural remediation — the same format used in production engineering teams.
 
-> **Note**: These are failure modes found by reviewing and testing the code, written up as post-mortems. They are not outages of a production system. No measurements were kept for INC-2026-01 to 03, so their effect is described without numbers. INC-2026-04 is based on a recorded load test, INC-2026-05 on the first document on AWS.
+> **Note**: These are failure modes found by reviewing and testing the code, written up as post-mortems. They are not outages of a production system. No measurements were kept for INC-2026-01 to 03, so their effect is described without numbers. INC-2026-04 is based on a recorded load test, INC-2026-05 on the first document on AWS, INC-2026-06 on an upload of new code.
 
 ---
 
@@ -15,6 +15,7 @@ This document contains post-mortem write-ups documenting architectural failure m
 | **INC-2026-03** | SEV-3 | KMS Throttling Exception on DynamoDB Streams | A new SDK client for every invocation |
 | **INC-2026-04** | SEV-2 | 66% of requests rejected in the load test | Lambda concurrency limit of the account |
 | **INC-2026-05** | SEV-3 | An execution showed `COMPLETED` a minute late | Two transactions met in one DynamoDB row |
+| **INC-2026-06** | SEV-2 | No file could be read for about two minutes after an upload | A library in a format that Lambda does not load with `require()` |
 
 ---
 
@@ -102,4 +103,22 @@ On 23 December 2026 the first document on AWS was processed in 5 seconds, but `G
 
 ### Resolution & Prevention
 1. `execution-projection` and `usage-projection` repeat a refused write at once, up to 8 times within about a second (`retryOnConflict` in `shared/event-store/src/conflict.ts`). Lambda's own retry is still there after that.
-2. Unit tests make up the conflict. The smoke test passed on AWS on the same day, but no two updates met in that run. **Open: several documents at once on AWS.**
+2. Unit tests make up the conflict. The smoke test passed on AWS on the same day, but no two updates met in that run.
+3. On 27 December 2026, three documents were sent to AWS at the same moment. Two updates met and were repeated at once. Every status was right within a second.
+
+---
+
+## Incident INC-2026-06: File Reader Crashed after an Upload
+
+### Summary
+On 27 December 2026 `ocr-worker` got the new PDF reader and crashed when it started on AWS. A test PDF failed. The saved code of the function was put back after about two minutes. No user's document was affected.
+
+### Root Cause Analysis (RCA)
+- **Trigger**: `unpdf`, the PDF library, is only published as an ES module. The compiled worker loaded it with `require()`.
+- **Mechanism**: Node.js 22 allows that, but the `nodejs22.x` runtime of Lambda refused it with `ERR_REQUIRE_ESM`. The library was loaded at the start of the file, so text files and photos failed as well.
+- **Why the tests missed it**: They ran on plain Node.js 22, also the check that loads every bundle.
+
+### Resolution & Prevention
+1. `pdf-text.ts` loads the library with `import()` when a PDF arrives. A problem with it can no longer stop other files.
+2. `scripts/bundle-lambdas.sh` loads every bundle with `--no-experimental-require-module`, like Lambda, and reads a small PDF with the finished `ocr-worker`. With the old code, this check fails.
+3. The running code was saved before the upload, so this one function could be put back alone. Do this before every upload.

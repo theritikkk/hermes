@@ -226,16 +226,16 @@ graph TD
 
 ## Service Inventory
 
-15 Lambda functions, all TypeScript on Node 22. `opensearch-projection` is created only with `enable_opensearch = true`.
+16 Lambda functions, all TypeScript on Node 22. `opensearch-projection` is created only with `enable_opensearch = true`.
 
 | Service | Trigger | Role |
 |---|---|---|
 | `command-api` | API Gateway: `POST /uploads`, `/assets`, `/step-results`, `/executions/{id}/replay`; `GET /dlq`, `POST /dlq/{id}/redrive`, `DELETE /dlq/{id}` | Accept commands and append events. Admin operations on dead letters |
 | `query-api` | API Gateway: `GET /executions`, `/executions/{id}`, `/executions/{id}/text` | Read from the read model and the artifact bucket |
 | `validate-worker` | Step Functions | Check size, real file type, page count and damage |
-| `ocr-worker` | Step Functions | Read the text with Amazon Textract (text files are read directly) |
+| `ocr-worker` | Step Functions | Read the text: directly from text files and from PDFs that contain it, otherwise with Textract or Bedrock |
 | `classify-worker` | Step Functions | Recognise the document type with English keyword rules |
-| `extract-worker` | Step Functions | Read the fields of invoices and receipts with Textract AnalyzeExpense |
+| `extract-worker` | Step Functions | Read the fields of invoices and receipts with rules, Textract AnalyzeExpense or Bedrock, check them and look for duplicates (ADR-024) |
 | `saga-compensator` | Step Functions, EventBridge `CompensationTriggered` | Record the failure and undo completed steps, last first |
 | `outbox-publisher` | SQS `outbox` | Publish stored events to EventBridge |
 | `outbox-republisher` | Schedule, every 5 minutes | Publish events that are still `PENDING` |
@@ -245,6 +245,7 @@ graph TD
 | `usage-projection` | EventBridge | Count executions, steps, failures and retries per tenant and month |
 | `opensearch-projection` | EventBridge | Index executions for search (optional) |
 | `webhook-dispatcher` | EventBridge | Send a signed webhook when an execution completes or fails |
+| `sheets-connector` | EventBridge, `DeliveryRequested` | Add an approved invoice to the tenant's Google Sheet, record the outcome |
 
 Not deployed by this environment:
 

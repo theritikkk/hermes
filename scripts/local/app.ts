@@ -29,6 +29,7 @@ const CONTENT_TYPES: Record<string, string> = {
 
 async function main() {
   const platform = await startPlatform(MOTO_URL);
+  await platform.sheets.connect('demo');
   const cognitoClientId = await createLogin();
   const config = { apiUrl: '/api', cognitoUrl: '/cognito', cognitoClientId };
 
@@ -81,8 +82,11 @@ async function main() {
 
   console.log(`\nOpen http://127.0.0.1:${PORT}\nEmail     ${USER.email}\nPassword  ${USER.password} (you choose a new one)\n`);
 
+  let shown = 0;
   for (;;) {
     await platform.pumpOutbox();
+    for (const row of platform.sheets.rows.slice(shown)) console.log('Row in the sample Google Sheet:', row.join(' | '));
+    shown = platform.sheets.rows.length;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 }

@@ -10,14 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased] - Private Beta
 
 ### Added
+- **PDFs that contain their text are read for free**, without Textract: `ocr-worker` takes the text out of the file, and rules in `extract-worker` find the fields and items.
+- **Invoice review** (`POST /executions/{id}/review`): number checks, duplicates, corrections, approve and reject, on the page and in the events `DocumentReviewed`, `DeliveryRequested` and `DeliveryRecorded`.
+- **Google Sheets connector** (`sheets-connector`, `POST /executions/{id}/deliveries` to send again). Webhooks also get `DocumentReviewed`.
+- `scripts/connect-sheet.sh` stores the key and the id of a Google Sheet.
+- A warning when the sender was only guessed from the top of the page, and does not look like a company.
+- **Models on Amazon Bedrock** as another reader for scans (`document_reader = "bedrock"`). Tested only with replaced answers so far.
 - **Web pages** (`web/app`, CloudFront): sign in, upload, results, text, CSV download, "Try again".
+- **Forgot password** on the sign-in page: Cognito mails a code, and the user chooses a new password.
 - **Uploads** (`POST /uploads`): presigned S3 forms limited to one file, its size and type, with a daily limit per user.
 - **Real processing**: `ocr-worker` reads documents with Amazon Textract, `classify-worker` recognises the type with keyword rules, the new `extract-worker` reads the fields of invoices and receipts, and `validate-worker` rejects damaged, oversized and unsupported files.
 - **Replay** (`POST /executions/{id}/replay`): a new, linked execution that takes over the results of earlier steps.
 - **Saga compensation**: `saga-compensator` rolls back the finished steps of a failed execution.
 - **Dead-letter API** (`/dlq`, group `Admin`): list, send again, discard with a reason.
 - `GET /executions` and `GET /executions/{id}/text`.
-- `npm run local`: the whole product on one machine, without AWS. `npm run test:integration`: 24 tests against DynamoDB Local and moto.
+- `npm run local`: the whole product on one machine, without AWS. `npm run test:integration`: 27 tests against DynamoDB Local and moto.
 - Spending alert that counts usage paid by credits. `scripts/invite-user.sh`, `scripts/get-token.sh`.
 - `requestedBy` in the events, for the audit trail.
 

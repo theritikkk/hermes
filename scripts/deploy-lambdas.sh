@@ -37,6 +37,7 @@ LAMBDAS=(
   "snapshot-trigger"
   "dlq-handler"
   "webhook-dispatcher"
+  "sheets-connector"
   "outbox-republisher"
   "saga-compensator"
 )

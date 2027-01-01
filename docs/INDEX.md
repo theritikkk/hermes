@@ -94,7 +94,7 @@ Answers what the state of an execution was at a past event. Starting a document 
 | [`verify-all.sh`](../scripts/verify-all.sh) | All unit tests, Terraform and the TypeScript build |
 | [`terraform-validate.sh`](../scripts/terraform-validate.sh) | Format and validity of `dev` and `staging` |
 | [`system-component-verifier.ts`](../scripts/system-component-verifier.ts) | 53 checks that the parts of the repository fit together |
-| [`bundle-lambdas.sh`](../scripts/bundle-lambdas.sh), [`deploy-lambdas.sh`](../scripts/deploy-lambdas.sh) | Build the 15 bundles, deploy them |
+| [`bundle-lambdas.sh`](../scripts/bundle-lambdas.sh), [`deploy-lambdas.sh`](../scripts/deploy-lambdas.sh) | Build the 16 bundles, deploy them |
 | [`invite-user.sh`](../scripts/invite-user.sh), [`get-token.sh`](../scripts/get-token.sh) | Invite a user, get a token for the other scripts |
 | [`smoke-test.sh`](../scripts/smoke-test.sh) | Critical path on AWS |
 | [`load-test.ts`](../scripts/load-test.ts) (`npm run test:load`) | Load test on AWS. The k6 version is in `benchmarks/k6/` |

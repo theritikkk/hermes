@@ -50,7 +50,7 @@ Required IAM permissions: `AdministratorAccess` or a custom policy covering Lamb
 
 > **Before you start:** a new AWS account may allow only 10 Lambda functions to run at the same time, which is too few. Check with `aws lambda get-account-settings --region ap-south-1` (`ConcurrentExecutions`) and, if it is below 1,000, request an increase under Service Quotas → AWS Lambda → Concurrent executions. It can take a day or more.
 >
-> A new account also needs two other things. **Textract** works only on the [Paid Plan](https://docs.aws.amazon.com/accounts/latest/reference/supported-services-sign-up-new.md) of AWS. On the free plan every PDF and photo fails with "needs a subscription for the service". Remaining credits are kept, but the upgrade cannot be undone, and AWS bills you once the credits are used up. **CloudFront** may refuse with "Your account must be verified", which AWS Support has to lift.
+> A new account also needs two other things. **Textract** works only on the [Paid Plan](https://docs.aws.amazon.com/accounts/latest/reference/supported-services-sign-up-new.md) of AWS. On the free plan every scan and photo fails with "needs a subscription for the service". Remaining credits are kept, but the upgrade cannot be undone, and AWS bills you once the credits are used up. **CloudFront** may refuse with "Your account must be verified", which AWS Support has to lift.
 
 ### Step 1: Clone, install and build
 
@@ -71,6 +71,7 @@ Create `infra/environments/dev/terraform.tfvars` (ignored by git):
 alert_email = "you@example.com"   # alarms and spending alerts
 # monthly_budget_usd = 10         # when the alert mails are sent
 # daily_upload_limit = 20         # files per user and day
+# document_reader    = "bedrock"  # read scans with a model instead of Textract
 # enable_waf         = true       # before public sign-up, about $7 a month
 # enable_opensearch  = true       # about $40 a month
 ```
@@ -105,7 +106,7 @@ GROUPS_TO_ADD="User Service Admin" ./scripts/invite-user.sh you@example.com my-w
 (cd infra/environments/dev && terraform output -raw web_url)
 ```
 
-Sign in on that page with the temporary password from the mail and choose your own. `scripts/get-token.sh` in step 6 can do the same, without the page.
+Sign in on that page with the temporary password from the mail and choose your own. "Forgot password?" there mails a code for a new one, once the first password is set. `scripts/get-token.sh` in step 6 can do the same, without the page.
 
 ### Step 6: Validate
 
@@ -126,6 +127,25 @@ Expected output: `ALL SMOKE TEST LAYERS PASSED` with exit code 0.
 To block someone: `aws cognito-idp admin-disable-user --user-pool-id <id> --username person@example.com`.
 
 ---
+
+### Step 8: Connect a Google Sheet (optional)
+
+Once for the installation: in the [Google Cloud console](https://console.cloud.google.com/), create a project, enable the Google Sheets API, create a service account without any roles, and download a JSON key for it. Create a sheet, then run:
+```bash
+./scripts/connect-sheet.sh TENANT
+```
+It finds the key in `~/Downloads`, shows the address to share the sheet with, asks for the sheet's link, and stores both. The same by hand:
+```bash
+aws ssm put-parameter --region ap-south-1 --type SecureString \
+  --name /hermes/dev/googleServiceAccount --value file://key.json
+rm key.json
+```
+For each tenant: share the sheet with the `client_email` of the key as an editor, and store the id from the sheet's address (`/spreadsheets/d/<id>/`).
+```bash
+aws ssm put-parameter --region ap-south-1 --type String \
+  --name /hermes/dev/tenants/TENANT/googleSheetId --value SHEET_ID
+```
+Rows go to the first tab, and an empty tab gets a header first. The page of an invoice shows whether it arrived, and "Send to Google Sheets" tries again. Hermes has access only to sheets that are shared with that address.
 
 ## 3. Updating Lambda Code
 

@@ -15,12 +15,38 @@
     <main id="sign-in" class="gate" hidden>
       <form id="sign-in-form" class="card">
         <h1>Hermes</h1>
-        <p class="muted">Upload a document and get its text and type.</p>
+        <p class="muted">Upload invoices, check what was read, and approve them.</p>
         <label>Email <input name="email" type="email" autocomplete="username" required /></label>
         <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
         <p class="error" role="alert" hidden></p>
         <button class="primary">Sign in</button>
-        <p class="muted small">Accounts are by invitation. If you forgot your password, ask the person who invited you.</p>
+        <button type="button" id="forgot" class="quiet">Forgot password?</button>
+        <p class="muted small">Accounts are by invitation.</p>
+      </form>
+    </main>
+
+    <main id="forgot-password" class="gate" hidden>
+      <form id="forgot-password-form" class="card">
+        <h1>Forgot password</h1>
+        <p class="muted">You get a mail with a code. With it, you choose a new password.</p>
+        <label>Email <input name="email" type="email" autocomplete="username" required /></label>
+        <p class="error" role="alert" hidden></p>
+        <button class="primary">Send the code</button>
+        <button type="button" class="quiet back">Back to sign in</button>
+      </form>
+    </main>
+
+    <main id="reset-password" class="gate" hidden>
+      <form id="reset-password-form" class="card">
+        <h1>Choose a new password</h1>
+        <p class="muted">If <span id="reset-email"></span> has an account, a code is on its way there. Look in the spam folder too.</p>
+        <label>Code from the mail <input name="code" inputmode="numeric" autocomplete="one-time-code" required /></label>
+        <p class="muted small">At least 12 characters, with an upper-case letter, a lower-case letter, a number and a symbol.</p>
+        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" required /></label>
+        <label>Repeat it <input name="repeat" type="password" autocomplete="new-password" minlength="12" required /></label>
+        <p class="error" role="alert" hidden></p>
+        <button class="primary">Save and sign in</button>
+        <button type="button" class="quiet back">Back to sign in</button>
       </form>
     </main>
 
@@ -80,8 +106,16 @@
             <button id="fields-csv" class="quiet">Download CSV</button>
           </div>
           <p id="fields-skipped" class="muted small"></p>
+          <ul id="checks" class="small"></ul>
           <table id="field-table"></table>
           <div class="scroll"><table id="item-table"></table></div>
+          <p id="review" class="small"></p>
+          <p id="review-problem" class="error" role="alert" hidden></p>
+          <div id="review-actions" class="row" hidden>
+            <button id="approve" class="primary">Approve</button>
+            <button id="reject">Reject</button>
+          </div>
+          <button id="deliver" hidden>Send to Google Sheets</button>
         </section>
 
         <section id="text" hidden>

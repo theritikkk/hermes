@@ -80,6 +80,83 @@ describe('document pipeline', { skip: !MOTO_URL }, () => {
     ]);
   });
 
+  const INVOICE = 'Asha Traders Ltd\nInvoice No: INV-7\nDate: 14 Dec 2026\nSubtotal 900.00\nCGST 9% 81.00\nSGST 9% 81.00\nTotal 1,602.00';
+  const review = (tenant: string, id: string, body: unknown) => call('POST', `/executions/${id}/review`, tenant, body);
+  const read = async (tenant: string, id: string) => (await call('GET', `/executions/${id}`, tenant)).body;
+
+  test('an invoice is corrected, approved, and sent to the Google Sheet once', async () => {
+    await platform.sheets.connect('shop');
+    const id = await upload('shop', 'bill.txt', INVOICE);
+    await platform.settle();
+    const { output } = await read('shop', id);
+    assert.deepEqual(output.checks.map((c: any) => c.code), ['total_mismatch']);
+
+    assert.equal((await review('shop', id, { decision: 'approved', fields: [] })).status, 400);
+    assert.equal((await review('shop', id, { decision: 'approved', fields: [{ name: 'x', value: 'y' }] })).status, 400);
+    assert.equal((await review('other', id, { decision: 'approved' })).status, 403);
+
+    const fields = output.fields.map((f: any) => (f.name === 'total' ? { ...f, value: '1,062.00' } : f));
+    assert.equal((await review('shop', id, { decision: 'approved', fields })).status, 202);
+    await platform.settle();
+
+    const execution = await read('shop', id);
+    assert.equal(execution.review.decision, 'approved');
+    assert.equal(execution.review.reviewedBy, 'user-of-shop');
+    assert.deepEqual(execution.review.corrections, [{ name: 'total', label: 'Total', from: '1,602.00', to: '1,062.00' }]);
+    assert.equal(execution.delivery.status, 'delivered');
+    assert.equal(platform.sheets.rows.length, 2);
+    assert.deepEqual(platform.sheets.rows[1].slice(2, 5), ['Asha Traders Ltd', 'INV-7', '2026-12-14']);
+    assert.deepEqual(platform.sheets.rows[1].slice(8, 11), [900, 162, 1062]);
+
+    // The same event again, and the same decision again.
+    const requested = (await platform.events(id)).find((e) => e.eventType === 'DeliveryRequested');
+    await platform.deliver(requested);
+    assert.equal((await review('shop', id, { decision: 'approved' })).status, 202);
+    assert.equal((await review('shop', id, { decision: 'rejected' })).status, 409);
+    await platform.settle();
+    assert.equal(platform.sheets.rows.length, 2);
+  });
+
+  test('a second copy of an invoice is reported and cannot be approved', async () => {
+    const good = INVOICE.replace('1,602', '1,062');
+    const first = await upload('copies', 'first.txt', good);
+    await platform.settle();
+    const second = await upload('copies', 'second.txt', good);
+    await platform.settle();
+    const { output } = await read('copies', second);
+    assert.deepEqual(output.checks.map((c: any) => [c.code, c.executionId]), [['duplicate', first]]);
+
+    const answers = await Promise.all([first, second].map((id) => review('copies', id, { decision: 'approved' })));
+    assert.deepEqual(answers.map((a) => a.status).sort(), [202, 409]);
+    await platform.settle();
+
+    const other = await upload('someone', 'first.txt', good);
+    await platform.settle();
+    assert.deepEqual((await read('someone', other)).output.checks, []);
+  });
+
+  test('a delivery that fails says why, and can be repeated', async () => {
+    const id = await upload('later', 'bill.txt', INVOICE.replace('1,602', '1,062'));
+    await platform.settle();
+    const deliver = async () => {
+      const { status } = await call('POST', `/executions/${id}/deliveries`, 'later', {});
+      await platform.settle();
+      return status;
+    };
+    assert.equal(await deliver(), 409); // not approved yet
+    await review('later', id, { decision: 'approved' });
+    await platform.settle();
+    assert.equal((await read('later', id)).delivery.status, 'not_configured');
+
+    await platform.sheets.connect('later');
+    platform.sheets.failWith = 403;
+    assert.equal(await deliver(), 202);
+    assert.match((await read('later', id)).delivery.error, /Share it with hermes@example.com/);
+    platform.sheets.failWith = 0;
+    await deliver();
+    assert.equal((await read('later', id)).delivery.status, 'delivered');
+  });
+
   test('a damaged file fails at once, with the reason', async () => {
     const id = await upload('acme', 'broken.pdf', 'not a pdf');
     await platform.settle();

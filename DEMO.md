@@ -51,7 +51,7 @@ This script provides a structured guide for presenting a live demonstration of H
 - Show AWS X-Ray end-to-end trace map spanning API Gateway → Lambda → DynamoDB → EventBridge → Step Functions.
 
 ### 8. Automated Testing & Verification (12:00 - 13:30)
-- Run the unit tests (314, about 6 seconds after the build):
+- Run the unit tests (371, about 6 seconds after the build):
   ```bash
   npm run build && npm test
   ```

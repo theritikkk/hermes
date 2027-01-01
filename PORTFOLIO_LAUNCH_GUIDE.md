@@ -20,7 +20,7 @@ npm test
 docker compose -f docker-compose.test.yml up -d
 npm run test:integration
 ```
-*Expected: 314 unit tests and 24 integration tests pass.*
+*Expected: 362 unit tests and 27 integration tests pass.*
 
 ### 3. Try It Without AWS
 ```bash
@@ -132,7 +132,7 @@ What made it interesting is everything that can go wrong in between:
 4. Separate tenants. Cognito sign-in on every route, and the tenant comes only from the verified token.
 5. Almost no fixed costs (about $1 a month). Lambda, DynamoDB, Step Functions and Textract are paid per use: by my calculation about 0.2 US cents for the text of a page and 1.2 cents with invoice fields.
 
-Tested with 314 unit tests, 24 integration tests against DynamoDB Local, 42 Java tests, and Terraform for everything on AWS.
+Tested with 362 unit tests, 27 integration tests against DynamoDB Local, 42 Java tests, and Terraform for everything on AWS.
 
 Code: https://github.com/theritikkk/hermes
 

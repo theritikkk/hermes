@@ -1,19 +1,20 @@
 # Hermes  Load Test Summary
 
-## Status: Target SLA Definition (Not Yet Measured Against Production)
+## Status: targets only, no k6 run recorded yet
 
-> **Important**: The numbers below are **engineering SLA targets**, not measured production results.  
-> To generate real results: deploy the stack, configure `TARGET_URL` in `load-test.js`, and run `k6 run benchmarks/k6/load-test.js`.  
-> The raw `results.json` will be updated with real k6 output.
+The numbers below are **engineering targets**, not results. The one load test recorded on AWS used the TypeScript harness: [`LOAD_TEST.md`](../../screenshots/aws/tests/test-03/LOAD_TEST.md).
 
 ---
 
 ## How to Run
 
 ```bash
-# Prerequisites: k6 installed (https://k6.io/docs/getting-started/installation/)
-export TARGET_URL="https://<your-api-gateway-id>.execute-api.ap-south-1.amazonaws.com"
-k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN benchmarks/k6/load-test.js
+# Prerequisites: k6 (https://k6.io/docs/getting-started/installation/), and an account in
+# the groups User and Service:
+#   GROUPS_TO_ADD="User Service" ./scripts/invite-user.sh load-test@example.com
+export TARGET_URL=$(cd infra/environments/dev && terraform output -raw api_invoke_url)
+export AUTH_TOKEN=$(./scripts/get-token.sh)
+k6 run --env PROFILE=smoke benchmarks/k6/load-test.js      # smoke, baseline or stress
 ```
 
 ---
@@ -25,8 +26,7 @@ k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN benchmarks/k6/l
 | **`POST /assets` p95 Latency** | < 300 ms |
 | **`POST /assets` p99 Latency** | < 500 ms |
 | **`GET /executions/{id}` p99 Latency** | < 50 ms |
-| **Error Rate (5xx)** | < 0.1% |
-| **Success Rate** | > 99.9% |
+| **Error Rate (5xx)** | < 0.1% (the script fails at 1% of all failed requests) |
 
 ---
 
@@ -34,5 +34,4 @@ k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN benchmarks/k6/l
 
 The k6 test script is at [`benchmarks/k6/load-test.js`](load-test.js).
 
-It ramps from 0 to 50 VUs over 30s, holds for 3 minutes, then ramps down.  
-Replace the `TARGET_URL` environment variable with your live API Gateway URL.
+It uploads one small text file and registers it again and again, so each accepted request runs the whole workflow without Textract. Profiles: `smoke` 2, `baseline` 10 and `stress` 25 parallel users.

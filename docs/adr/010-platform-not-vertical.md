@@ -14,7 +14,7 @@ Hermes is a **workflow orchestration platform**:
 
 - Core concepts: `WorkflowDefinition`, `WorkflowExecution`, `Activity`, `Event`, `Projection`.
 - **document-pipeline** is one **built-in template** in `workflows/templates/`.
-- Additional templates (`approval-flow`, `batch-etl`) share the same engine, event store, and projection machinery.
+- Additional templates (`document-pipeline-v2`, `approval-flow`, `batch-etl`) are written for the same engine. They are examples: some of their workers do not exist yet, so nothing starts them.
 - Activities register by name; templates reference activities declaratively.
 
 Document-specific stores (OpenSearch index shape) are projection concerns for that template, not platform core.
@@ -38,3 +38,7 @@ Document-specific stores (OpenSearch index shape) are projection concerns for th
 |-------------|------------------|
 | Document-only product | Doesn't match long-term goal; wastes replay/CQRS generality |
 | Full BPMN engine | Over-engineered for v1; ASL + templates sufficient |
+
+## Update, December 2026
+
+The engine stays general, and the product built on it is specific: documents in, text, type and invoice fields out. That is what the beta's users see.

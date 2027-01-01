@@ -6,6 +6,7 @@ export { WorkflowBuilder, ParallelBranchBuilder, AslCompiler } from './workflow.
 export { HermesClient, HermesApiError } from './client.js';
 export type {
   HermesClientConfig,
+  StartedExecution,
 } from './client.js';
 export type {
   AmazonStatesLanguage,
@@ -21,6 +22,8 @@ export type {
   CatchConfig,
   CompensationConfig,
   CompensationStrategy,
+  DeadLetter,
+  DeadLetterList,
   HermesExecutionInput,
   HermesExecutionStatus,
   HermesParallelBranchConfig,
@@ -29,7 +32,6 @@ export type {
   HermesStepStatus,
   HermesWorkflowDefinition,
   ReplayRequest,
-  ReplayResponse,
   RetryPolicy,
   StepType,
 } from './types.js';

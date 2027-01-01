@@ -10,7 +10,7 @@ Appending an event to the event store requires writing two separate records: a M
 
 ## Decision
 
-Use a single **`TransactWriteItems`** call to write both the META and EVENT items atomically in DynamoDB.
+Use a single **`TransactWriteItems`** call for everything a command writes: its events, and the `META` item of every aggregate it touches. `POST /assets` writes `AssetRegistered` and `WorkflowExecutionStarted` together, so there is never an asset without its execution. The condition on the version in `META` rejects a writer that worked with an old state.
 
 ## Consequences
 
@@ -18,7 +18,8 @@ Use a single **`TransactWriteItems`** call to write both the META and EVENT item
 - Stream integrity is guaranteed. Both the META and EVENT records succeed or fail together, preventing partial updates and stream corruption.
 
 **Negative**
-- 2× Write Capacity Unit (WCU) cost for every event append, which translates to ~$0.625/hour at 50k triggers/hour. This cost is deemed an acceptable insurance premium for absolute data integrity.
+- A transaction costs twice the write units. For one document that is about 14 extra units in the event store, or $0.01 per 1,000 documents.
+- At most 100 items per transaction.
 
 ## Alternatives Considered
 

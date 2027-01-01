@@ -10,22 +10,20 @@ Command handlers must append to DynamoDB **and** publish to EventBridge. If the 
 
 ## Decision
 
-Implement **transactional outbox** in the event store table:
+Implement a **transactional outbox** in the event store table:
 
-- Each event row includes `publishedAt: null | ISO8601`.
-- Command handler: conditional append event with `publishedAt = null`.
-- Same Lambda (or dedicated `outbox-publisher` on schedule/stream): read unpublished events, publish to EventBridge, conditional update `publishedAt`.
+- Every event row is its own outbox entry, stored with `outboxStatus = PENDING` in the transaction that appends it.
+- Nothing publishes from a command handler. `outbox-publisher` sends the stored event to EventBridge and then sets `outboxStatus = PUBLISHED` and `publishedAt`. ADR-016 describes the way from the table to the publisher.
+- `outbox-republisher` looks every 5 minutes for events that are still `PENDING` after 5 minutes and publishes them.
 
-Projections and SFN consume from EventBridge (at-least-once). Idempotent consumers handle duplicates.
-
-Phase 1: inline publish after append with retry; outbox republisher Lambda as backup. Phase 3: DynamoDB Stream triggers publisher.
+Projections and Step Functions consume from EventBridge, at least once, so consumers are idempotent.
 
 ## Consequences
 
 **Positive**
 
 - No lost integration events under transient EventBridge failures.
-- Republisher enables recovery without manual intervention.
+- The republisher recovers stranded events without anyone stepping in.
 
 **Negative**
 

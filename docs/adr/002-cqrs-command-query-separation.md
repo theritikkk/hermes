@@ -14,8 +14,8 @@ Apply **CQRS explicitly**:
 
 | Path | Entry | Writes | Reads |
 |------|-------|--------|-------|
-| Command | `command-api` | Append events, publish integration events | Ack only (`executionId`, `eventId`) |
-| Query | `query-api` | None | Read models (DynamoDB, Postgres, OpenSearch) |
+| Command | `command-api` | Append events (the outbox publishes them) | Ack only (`executionId`, `events`) |
+| Query | `query-api` | None | Read models in DynamoDB, and the OCR text in S3 |
 
 Projection Lambdas (`event-projections`) are the **only** writers to read models (except rebuild jobs).
 
@@ -23,7 +23,7 @@ Projection Lambdas (`event-projections`) are the **only** writers to read models
 
 **Positive**
 
-- Read models optimized per query (GSI for failed executions, OpenSearch for text).
+- Read models optimized per query (an index for the latest executions, optional OpenSearch for text).
 - Command handlers stay small and testable.
 - Clear security boundary: query-api never appends events.
 
@@ -31,7 +31,7 @@ Projection Lambdas (`event-projections`) are the **only** writers to read models
 
 - Eventual consistency on reads  UI must tolerate short lag.
 - More components than a monolith.
-- Full projection rebuild is an operational procedure we must document and automate.
+- A full projection rebuild is an operational procedure ([`RUNBOOK.md`](../../RUNBOOK.md), section 11).
 
 ## Alternatives Considered
 

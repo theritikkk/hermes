@@ -2,6 +2,8 @@
 
 ## 1. Objective & Scope
 
+> **Recorded in August 2026, before the private-beta changes** (up to commit `f486f06`). Since then, sign-in is required, uploads, text recognition with Textract and the fields of invoices were added, and events are stored and published differently. The screenshots show the older version. What has to be recorded again is listed in [`EVIDENCE.md`](../../../../EVIDENCE.md#to-record-again-on-aws).
+
 This document provides the empirical performance evaluation observed during the Hermes non-production load test in AWS region `ap-south-1`.
 
 > [!IMPORTANT]
@@ -26,7 +28,7 @@ This document provides the empirical performance evaluation observed during the 
 | **Target API Endpoint** | `POST /assets` (Amazon API Gateway HTTP API) |
 | **Compute Runtime** | AWS Lambda (`hermes-dev-command-api`, Node.js 20.x, 256 MB memory) |
 | **Data Store** | Amazon DynamoDB (`hermes-dev-event-store`, On-Demand Capacity) |
-| **Security / Header** | `x-tenant-id: tenant-load-test`, `x-role: User` |
+| **Security / Header** | `x-tenant-id: tenant-load-test`, `x-role: User` (no longer accepted: a Cognito token is required now) |
 | **Execution Timestamp** | 2026-08-26 13:42 - 13:44 UTC |
 
 ---
@@ -97,18 +99,18 @@ CloudWatch monitoring displays and metrics captured during the non-production lo
 2. **Reconciliation Statement**:
    > [!NOTE]
    > CloudWatch invocation count does not directly reconcile with API request count from the load-test harness; the available evidence is insufficient to establish a one-to-one relationship.
-3. **Observed Latency on Successful Requests**:
-   - For non-throttled invocations during the baseline run, median round-trip response time was **38.97 ms** (minimum **31.90 ms**).
+3. **Latency**:
+   - The percentiles cover all responses, also the rejected ones. In the baseline run two thirds were HTTP 503, which come back quickly, so the median of **38.97 ms** (minimum **31.90 ms**) mostly describes rejections. The latency of accepted requests was not recorded separately. The smoke run, where 90% were accepted, gives a better impression: p50 153.55 ms, p99 592.93 ms.
 
 ---
 
 ## 7. Operational Limitations & Production Architecture Recommendations
 
 1. **Development Environment Boundary**: These tests were executed against the unreserved Hermes `dev` tier in `ap-south-1`. This environment does not have provisioned concurrency or dedicated account-level quota reservations.
-2. **Production Recommendations**:
-   - **Provisioned Concurrency**: Configure AWS Lambda provisioned concurrency on production command API handlers to eliminate cold starts and burst throttling.
-   - **API Gateway Throttling / Usage Plans**: Implement token bucket rate limiting on API Gateway ($100\text{ RPS}$ rate with $200\text{ RPS}$ burst) to shape traffic before hitting compute concurrency limits.
-   - **DynamoDB Capacity**: Maintain on-demand capacity mode or provision dedicated WCUs with auto-scaling for predictable multi-thousand RPS ingestion workloads.
+2. **What to do before the next run**:
+   - **Raise the account's Lambda concurrency.** Check it with `aws lambda get-account-settings --region ap-south-1`. New accounts can start as low as 10. This is the most likely reason for the throttling, and it costs nothing.
+   - **API Gateway throttling** is set to 50 requests per second with bursts of 100, so clients get HTTP 429 instead of using up the concurrency.
+   - Provisioned concurrency would shorten cold starts, but it is billed around the clock. It is not worth it for a beta.
 
 ---
 
@@ -122,6 +124,9 @@ CloudWatch monitoring displays and metrics captured during the non-production lo
   cd infra/environments/dev
   export BASE_URL="$(terraform output -raw api_invoke_url | sed 's|/$||')"
   cd ../../..
+
+  # Sign in as a user in the groups User and Service (GROUPS_TO_ADD="User Service" ./scripts/invite-user.sh ...)
+  export AUTH_TOKEN=$(./scripts/get-token.sh)
 
   # 2. Run Smoke Profile (20 requests, concurrency 2)
   export PROFILE=smoke

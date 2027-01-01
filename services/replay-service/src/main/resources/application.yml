@@ -1,0 +1,26 @@
+server:
+  port: 8084
+
+spring:
+  application:
+    name: hermes-replay-service
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${COGNITO_ISSUER_URI}
+
+aws:
+  region: ${AWS_REGION:ap-south-1}
+  dynamodb:
+    endpoint-override: ${DYNAMODB_ENDPOINT:}
+
+hermes:
+  event-store:
+    table-name: ${EVENT_STORE_TABLE:hermes-dev-event-store}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health

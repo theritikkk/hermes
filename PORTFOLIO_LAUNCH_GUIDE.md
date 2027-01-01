@@ -1,4 +1,4 @@
-# Hermes v1.0.0 — Portfolio Execution, Screenshot & LinkedIn Launch Guide
+# Hermes: Launch Guide for Your Portfolio
 
 This step-by-step guide walks you through running the Hermes platform, executing tests and benchmarks, capturing genuine engineering evidence screenshots, updating the repository, and posting a high-impact architectural showcase on LinkedIn.
 
@@ -14,30 +14,41 @@ npm ci
 npm run build
 ```
 
-### 2. Run Test Suite & Coverage
+### 2. Run the Tests
 ```bash
 npm test
-npm run test:coverage
+docker compose -f docker-compose.test.yml up -d
+npm run test:integration
 ```
-*Expected Output: 39 unit & integration tests passing across all 6 workspaces.*
+*Expected: 362 unit tests and 27 integration tests pass.*
+
+### 3. Try It Without AWS
+```bash
+docker run --rm -d -p 5000:5000 motoserver/moto:5.2.7
+npm run local
+```
+*Open the printed address and sign in with the printed account.*
 
 ---
 
-## Phase 2: Deploy Infrastructure to AWS (or LocalStack)
+## Phase 2: Deploy to AWS
 
-To capture live metrics, X-Ray traces, and Step Functions execution graphs, deploy the Terraform stack to AWS.
+This creates resources that can cost money ([`COST_ESTIMATES.md`](COST_ESTIMATES.md)). All steps, including the settings file, are in [`RUNBOOK.md`](RUNBOOK.md).
 
-### 1. Deploy Terraform Infrastructure
+### 1. Check the Lambda Concurrency Limit
 ```bash
-cd infra/environments/dev
-terraform init
-terraform apply -auto-approve
-cd ../../..
+aws lambda get-account-settings --region ap-south-1 --query AccountLimit.ConcurrentExecutions
 ```
+*If it is below 1,000, request an increase first. A low limit is the most likely reason for the rejected requests in August's load test.*
 
-### 2. Bundle & Deploy Lambda Functions
+### 2. Bundle the Code and Deploy
 ```bash
 ./scripts/bundle-lambdas.sh
+cd infra/environments/dev
+terraform init
+terraform plan -out=tfplan   # read the plan before the next command
+terraform apply tfplan
+cd ../../..
 AWS_REGION=ap-south-1 ./scripts/deploy-lambdas.sh dev
 ```
 
@@ -51,31 +62,30 @@ Generate real operational activity to populate CloudWatch, X-Ray, DynamoDB, and 
 ```bash
 ./scripts/dev.sh
 ```
-*Use option 6 (Run Smoke Test) or option 5 (Tail Lambda Logs).*
+*Option 4 runs the smoke test, option 5 shows the logs.*
 
 ### 2. Execute Critical Path Smoke Test
 ```bash
+# A user in the groups User and Service, see RUNBOOK.md
+export AUTH_TOKEN=$(./scripts/get-token.sh)
 AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
 ```
-*This executes POST /assets -> EventBridge -> Step Functions state machine (validate -> ocr -> classify) -> DynamoDB read model.*
+*Uploads a file, starts the pipeline and reads the result through the API. Upload an invoice as a PDF on the web page as well, because the smoke test uses a text file.*
 
 ### 3. Run k6 Load Test (Generates CloudWatch & Latency Metrics)
 ```bash
-# Obtain your HTTP API endpoint from Terraform outputs
-export TARGET_URL=$(cd infra/environments/dev && terraform output -raw http_api_endpoint)
+export TARGET_URL=$(cd infra/environments/dev && terraform output -raw api_invoke_url)
 
-# Run k6 load test
-k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN benchmarks/k6/load-test.js
-
-# Export raw JSON metrics to repository
-k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN --out json=benchmarks/k6/results.json benchmarks/k6/load-test.js
+# Run the test and write the summary to benchmarks/k6/results.json
+k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN \
+  --summary-export=benchmarks/k6/results.json benchmarks/k6/load-test.js
 ```
 
 ---
 
 ## Phase 4: Screenshot Capture Checklist
 
-Capture the following 10 screenshots from the AWS Console & Terminal. Save them directly into the designated screenshots/ subdirectories.
+Capture the following 11 screenshots from the AWS Console & Terminal. Save them directly into the designated screenshots/ subdirectories.
 
 | # | Target Console / View | Action / Detail | Save Path |
 |---|---|---|---|
@@ -87,8 +97,9 @@ Capture the following 10 screenshots from the AWS Console & Terminal. Save them 
 | 6 | **DynamoDB Read Model** | DynamoDB -> Tables -> hermes-dev-execution-read-model -> View projected COMPLETED state. | `screenshots/dynamodb/read-model.png` |
 | 7 | **EventBridge Rules** | EventBridge -> Event Buses -> hermes-dev-events -> View rule targets. | `screenshots/eventbridge/rules.png` |
 | 8 | **Smoke Test Terminal** | Terminal output of ./scripts/smoke-test.sh showing green checkmarks. | `screenshots/api/smoke-test.png` |
-| 9 | **Unit & Integration Tests** | Terminal output of npm test showing 39 / 39 passing. | `screenshots/api/unit-tests.png` |
-| 10 | **Terraform State** | Terminal output of cd infra/environments/dev && terraform plan showing No changes. | `screenshots/api/terraform-plan.png` |
+| 9 | **Unit & Integration Tests** | Terminal output of `npm test` and `npm run test:integration`. | `screenshots/api/unit-tests.png` |
+| 10 | **Web Page** | Result of an invoice with its fields. Use an invented invoice, not a real one. | `screenshots/web/result.png` |
+| 11 | **Terraform State** | Terminal output of cd infra/environments/dev && terraform plan showing No changes. | `screenshots/api/terraform-plan.png` |
 
 ---
 
@@ -99,8 +110,9 @@ Once screenshots are saved and benchmarks/k6/results.json is updated:
 ```bash
 git add screenshots/ benchmarks/k6/results.json PORTFOLIO_LAUNCH_GUIDE.md
 git commit -m "docs: attach live AWS evidence screenshots, k6 benchmark results, and portfolio launch guide"
-git tag -fa v1.0.0 -m "Hermes v1.0.0 — Production-Inspired Serverless Workflow Platform"
-git push origin main --tags
+git tag -a v1.1.0 -m "Hermes v1.1.0: private beta"
+git push origin main
+git push origin v1.1.0
 ```
 
 ---
@@ -110,39 +122,36 @@ git push origin main --tags
 Copy, customize, and post the following update to LinkedIn to announce your project:
 
 ```text
-Excited to release Hermes v1.0.0 — an Event-Sourced Serverless Workflow Orchestration Platform built natively on AWS!
+I built Hermes, a serverless platform that reads documents: you upload an invoice, receipt or letter, and you get its text, its type and, for invoices and receipts, its fields as a CSV file.
 
-When designing distributed backend systems, a major failure mode is dual-write data loss—writing database state and inline publishing to a message broker can cause inconsistency if either step fails.
+What made it interesting is everything that can go wrong in between:
 
-To solve this, I built Hermes implementing the Transactional Outbox pattern, CQRS, and Step Functions orchestration.
+1. No lost events. Saving data and then publishing a message can fail halfway. Hermes stores both in one DynamoDB transaction and publishes from the table's stream (transactional outbox).
+2. Full history. Every step is an event. A document can be processed again from any step, and every attempt stays on record.
+3. Rollback. If a step fails for good, the finished ones are undone in reverse order (saga).
+4. Separate tenants. Cognito sign-in on every route, and the tenant comes only from the verified token.
+5. Almost no fixed costs (about $1 a month). Lambda, DynamoDB, Step Functions and Textract are paid per use: by my calculation about 0.2 US cents for the text of a page and 1.2 cents with invoice fields.
 
-Key Engineering & Architectural Highlights:
-1. Transactional Outbox Pattern: Atomic writes to a single-table DynamoDB Event Store paired with asynchronous SQS stream propagation eliminate dual-write risks.
-2. CQRS Architecture: O(1) event store writes are completely isolated from 6 query-optimized read models & OpenSearch projections.
-3. Step Functions Orchestration: Multi-step pipeline execution (validate -> ocr -> classify) managed via native EventBridge target rules.
-4. Security & Multitenancy: Cognito JWT authentication, tenant boundary enforcement, and STRIDE threat modeling.
-5. Complete Infrastructure-as-Code: Modularized AWS Terraform stack (WAFv2, KMS CMK rotation, S3 Glacier lifecycles, SQS DLQ handling).
+Tested with 362 unit tests, 27 integration tests against DynamoDB Local, 42 Java tests, and Terraform for everything on AWS.
 
-Verifiable Quality & Operational Evidence:
-• 39 unit & integration tests passing across 6 monorepo workspaces
-• Full AWS X-Ray distributed tracing & CloudWatch EMF metrics dashboard
-• Zero-downtime event schema upcasting (v1 -> v2)
+Code: https://github.com/theritikkk/hermes
 
-GitHub Repository: https://github.com/theritikkk/hermes
+I would love your feedback, especially if you have built event-sourced systems yourself.
 
-Special thanks to everyone reviewing distributed systems architectures! Would love your thoughts and feedback in the comments.
-
-#AWS #Serverless #EventSourcing #CQRS #SystemDesign #TypeScript #Terraform #CloudArchitecture #BackendEngineering
+#AWS #Serverless #EventSourcing #SystemDesign #TypeScript #Terraform
 ```
+
+*Add the load test numbers only after a run on AWS without rejected requests.*
 
 ---
 
 ## Summary Checklist
 
-- [ ] npm test passes (39/39)
+- [ ] `npm test` and `npm run test:integration` pass
+- [ ] Lambda concurrency limit checked
 - [ ] Terraform applied & Lambdas deployed
 - [ ] smoke-test.sh executed
 - [ ] k6 load test executed & results.json updated
-- [ ] 10 screenshots captured & saved in screenshots/
-- [ ] git push origin main --tags executed
+- [ ] 11 screenshots captured & saved in screenshots/
+- [ ] Pushed with the tag v1.1.0
 - [ ] LinkedIn post published with GitHub repo link

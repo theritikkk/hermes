@@ -2,23 +2,32 @@ name: Hermes Platform CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [release/v1.0.0]
   pull_request:
-    branches: [main, dev]
+    branches: [release/v1.0.0]
 
 jobs:
   build-and-test:
     name: Build, Lint & Test
     runs-on: ubuntu-latest
 
+    # The same stand-ins for AWS as in docker-compose.test.yml
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local:latest
+        ports: ['8000:8000']
+      moto:
+        image: motoserver/moto:5.2.7
+        ports: ['5000:5000']
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Install dependencies
@@ -29,6 +38,12 @@ jobs:
 
       - name: Run unit test suite
         run: npm test
+
+      - name: Run integration tests (DynamoDB Local and moto)
+        run: npm run test:integration
+
+      - name: Check that every Lambda bundle loads
+        run: ./scripts/bundle-lambdas.sh
 
       - name: Run test coverage (informational)
         run: npm run test:coverage

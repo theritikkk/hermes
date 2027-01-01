@@ -25,6 +25,18 @@ variable "cognito_client_ids" {
   description = "Cognito App Client IDs for audience verification"
 }
 
+variable "throttling_rate_limit" {
+  type        = number
+  default     = 50
+  description = "Steady requests per second for the whole API. Anything above gets HTTP 429"
+}
+
+variable "throttling_burst_limit" {
+  type        = number
+  default     = 100
+  description = "Requests that may arrive at once before throttling starts"
+}
+
 variable "tags" {
   type    = map(string)
   default = {}
@@ -53,7 +65,13 @@ resource "aws_apigatewayv2_stage" "default" {
   api_id      = aws_apigatewayv2_api.this.id
   name        = "$default"
   auto_deploy = true
-  tags        = var.tags
+
+  default_route_settings {
+    throttling_burst_limit = var.throttling_burst_limit
+    throttling_rate_limit  = var.throttling_rate_limit
+  }
+
+  tags = var.tags
 }
 
 resource "aws_apigatewayv2_integration" "this" {

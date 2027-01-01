@@ -1,6 +1,6 @@
 # Hermes — Runbook
 
-This runbook covers every operational procedure needed to deploy, validate, and troubleshoot Hermes in a live AWS environment. It is the authoritative reference for on-call engineers.
+This runbook covers every operational procedure needed to deploy, validate, and troubleshoot Hermes in a live AWS environment. A shorter playbook for alarms is in [`docs/RUNBOOK.md`](docs/RUNBOOK.md).
 
 **Architecture reference:** [`ARCHITECTURE.md`](ARCHITECTURE.md)\
 **Automated smoke test:** [`scripts/smoke-test.sh`](scripts/smoke-test.sh)
@@ -17,8 +17,9 @@ This runbook covers every operational procedure needed to deploy, validate, and 
 6. [Observability — Where to Look](#6-observability--where-to-look)
 7. [Troubleshooting Playbooks](#7-troubleshooting-playbooks)
 8. [DLQ Management](#8-dlq-management)
-9. [Disaster Recovery](#9-disaster-recovery)
+9. [Production Hardening & Disaster Recovery](#9-production-hardening--disaster-recovery)
 10. [On-Call Escalation Matrix](#10-on-call-escalation-matrix)
+11. [EventBridge Archive Replay](#11-eventbridge-archive-replay-operational-runbook)
 
 ---
 
@@ -41,61 +42,110 @@ aws configure            # or: export AWS_PROFILE=hermes-dev
 aws sts get-caller-identity   # verify access
 ```
 
-Required IAM permissions: `AdministratorAccess` or a custom policy covering Lambda, DynamoDB, Step Functions, EventBridge, SQS, IAM, KMS, API Gateway, CloudWatch Logs.
+Required IAM permissions: `AdministratorAccess` or a custom policy covering Lambda, DynamoDB, Step Functions, EventBridge (with Pipes and Scheduler), SQS, SNS, S3, CloudFront, Cognito, IAM, KMS, API Gateway, Budgets and CloudWatch.
 
 ---
 
 ## 2. First-Time Deployment
 
-> **Time estimate:** ~10 minutes (OpenSearch domain takes 8–10 min to become `Active`)
+> **Before you start:** a new AWS account may allow only 10 Lambda functions to run at the same time, which is too few. Check with `aws lambda get-account-settings --region ap-south-1` (`ConcurrentExecutions`) and, if it is below 1,000, request an increase under Service Quotas → AWS Lambda → Concurrent executions. It can take a day or more.
+>
+> A new account also needs two other things. **Textract** works only on the [Paid Plan](https://docs.aws.amazon.com/accounts/latest/reference/supported-services-sign-up-new.md) of AWS. On the free plan every scan and photo fails with "needs a subscription for the service". Remaining credits are kept, but the upgrade cannot be undone, and AWS bills you once the credits are used up. **CloudFront** may refuse with "Your account must be verified", which AWS Support has to lift.
 
-### Step 1 — Clone and install
+### Step 1: Clone, install and build
 
 ```bash
 git clone https://github.com/theritikkk/hermes
 cd hermes
 npm install
+./scripts/bundle-lambdas.sh             # builds, packages, and loads every bundle once
 ```
 
-### Step 2 — Bootstrap Terraform
+This also creates `infra/environments/dev/placeholder.zip`, which Terraform needs to create the functions.
+
+### Step 2: Settings
+
+Create `infra/environments/dev/terraform.tfvars` (ignored by git):
+
+```hcl
+alert_email = "you@example.com"   # alarms and spending alerts
+# monthly_budget_usd = 10         # when the alert mails are sent
+# daily_upload_limit = 20         # files per user and day
+# document_reader    = "bedrock"  # read scans with a model instead of Textract
+# enable_waf         = true       # before public sign-up, about $7 a month
+# enable_opensearch  = true       # about $40 a month
+```
+
+### Step 3: Create the infrastructure
 
 ```bash
 cd infra/environments/dev
 terraform init
+terraform apply                         # read the plan before you confirm
+cd ../../..
 ```
 
-### Step 3 — Apply infrastructure
+CloudFront takes a few minutes. With `enable_opensearch` the domain takes another 10 to 20. AWS sends a mail to `alert_email` that has to be confirmed before alarms arrive.
+
+**Upgrading an environment from before December 2026:** read the plan carefully. It should change the user pool client and not replace the user pool or a table. OpenSearch and the old WAF are removed unless they are enabled. Users created before need the attribute `custom:tenantId`; create them again with `invite-user.sh`.
+
+### Step 4: Deploy the code
 
 ```bash
-terraform apply
-```
-
-Terraform creates all infrastructure: KMS, DynamoDB, SQS, EventBridge, Step Functions, API Gateway, Lambda execution roles, CloudWatch alarms, Cognito, OpenSearch, S3.
-
-Lambda functions are initially deployed with a **placeholder zip** that returns a stub response. The next step replaces them with real code.
-
-### Step 4 — Build and deploy Lambda code
-
-```bash
-cd ../../..                             # back to repo root
-./scripts/bundle-lambdas.sh             # compile TypeScript + vendor deps
 AWS_REGION=ap-south-1 ./scripts/deploy-lambdas.sh dev
 ```
 
-`deploy-lambdas.sh` updates the six critical-path Lambdas:
-`command-api`, `query-api`, `validate-worker`, `ocr-worker`, `classify-worker`, `execution-projection`
+Until this has run, every function answers with an error that names the script. `opensearch-projection` is reported as missing when OpenSearch is off.
 
-The remaining Lambdas (`outbox-publisher`, `snapshot-trigger`, `dlq-handler`, `opensearch-projection`, `usage-projection`, `webhook-dispatcher`, `outbox-republisher`) stay on placeholder until their implementations are bundled.
+The same can be started by hand on GitHub: Actions → "Deploy — Dev" → Run workflow. It needs the secret `AWS_DEPLOY_ROLE_DEV`. A push or merge does **not** deploy.
 
-### Step 5 — Validate
+### Step 5: Create your account
 
 ```bash
+GROUPS_TO_ADD="User Service Admin" ./scripts/invite-user.sh you@example.com my-workspace
+(cd infra/environments/dev && terraform output -raw web_url)
+```
+
+Sign in on that page with the temporary password from the mail and choose your own. "Forgot password?" there mails a code for a new one, once the first password is set. `scripts/get-token.sh` in step 6 can do the same, without the page.
+
+### Step 6: Validate
+
+```bash
+export AUTH_TOKEN=$(./scripts/get-token.sh)
 AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
 ```
 
 Expected output: `ALL SMOKE TEST LAYERS PASSED` with exit code 0.
 
+### Step 7: Invite people
+
+```bash
+./scripts/invite-user.sh person@example.com            # a workspace of their own
+./scripts/invite-user.sh person@example.com acme       # shares the workspace "acme"
+```
+
+To block someone: `aws cognito-idp admin-disable-user --user-pool-id <id> --username person@example.com`.
+
 ---
+
+### Step 8: Connect a Google Sheet (optional)
+
+Once for the installation: in the [Google Cloud console](https://console.cloud.google.com/), create a project, enable the Google Sheets API, create a service account without any roles, and download a JSON key for it. Create a sheet, then run:
+```bash
+./scripts/connect-sheet.sh TENANT
+```
+It finds the key in `~/Downloads`, shows the address to share the sheet with, asks for the sheet's link, and stores both. The same by hand:
+```bash
+aws ssm put-parameter --region ap-south-1 --type SecureString \
+  --name /hermes/dev/googleServiceAccount --value file://key.json
+rm key.json
+```
+For each tenant: share the sheet with the `client_email` of the key as an editor, and store the id from the sheet's address (`/spreadsheets/d/<id>/`).
+```bash
+aws ssm put-parameter --region ap-south-1 --type String \
+  --name /hermes/dev/tenants/TENANT/googleSheetId --value SHEET_ID
+```
+Rows go to the first tab, and an empty tab gets a header first. The page of an invoice shows whether it arrived, and "Send to Google Sheets" tries again. Hermes has access only to sheets that are shared with that address.
 
 ## 3. Updating Lambda Code
 
@@ -109,16 +159,18 @@ AWS_REGION=ap-south-1 ./scripts/deploy-lambdas.sh dev
 Then run the smoke test to verify:
 
 ```bash
+export AUTH_TOKEN=$(./scripts/get-token.sh)
 AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
 ```
 
 ### How bundling works
 
 `bundle-lambdas.sh`:
-1. Runs `npm run build --workspaces` — compiles all TypeScript packages.
+1. Runs `npm run build` — compiles all TypeScript packages in the right order.
 2. For each Lambda, copies `dist/*` and `package.json` into `infra/.build/<name>/`.
 3. Runs `scripts/copy-deps.js` to vendor npm dependencies into `infra/.build/<name>/node_modules/`.
 4. Zips the contents of `infra/.build/<name>/` (files at archive root — `handler.js` must be at `/`).
+5. Loads every bundle the way Lambda does, so a missing dependency shows up before the deploy.
 
 `deploy-lambdas.sh`:
 1. Calls `aws lambda update-function-code --zip-file` for each Lambda.
@@ -128,8 +180,8 @@ AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
 
 1. Add a `bundle <name> <path>` line to `scripts/bundle-lambdas.sh`.
 2. Add the name to the `LAMBDAS` array in `scripts/deploy-lambdas.sh`.
-3. Change `filename` in `infra/environments/dev/main.tf` from `local.placeholder_zip` to the real zip path (or keep placeholder and rely on `deploy-lambdas.sh`).
-4. Run `bundle-lambdas.sh` → `deploy-lambdas.sh` → `smoke-test.sh`.
+3. Add a `lambda-function` module to `infra/environments/dev/main.tf` with `filename = local.placeholder_zip` and its own `policy_json`.
+4. Run `bundle-lambdas.sh` → `terraform apply` → `deploy-lambdas.sh` → `smoke-test.sh`.
 
 ---
 
@@ -143,7 +195,7 @@ terraform apply   # apply
 
 After any IAM policy change, re-run the smoke test — IAM propagation can take up to 10 seconds.
 
-> **Note:** `terraform apply` updates the placeholder zip, not the real Lambda code. Always run `deploy-lambdas.sh` after `terraform apply` if Lambda configuration changed.
+> **Note:** Terraform manages the configuration of the functions, not their code. A function that Terraform creates new starts with the placeholder, so run `deploy-lambdas.sh` after an apply that created one.
 
 ### Adding KMS permissions to a Lambda
 
@@ -167,13 +219,14 @@ If a Lambda accesses an encrypted DynamoDB table or SQS queue, its `policy_json`
 ### Run (auto-resolve from Terraform outputs)
 
 ```bash
-cd infra/environments/dev
-AWS_REGION=ap-south-1 ../../../scripts/smoke-test.sh
+export AUTH_TOKEN=$(./scripts/get-token.sh)
+AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
 ```
 
 ### Run (explicit env vars)
 
 ```bash
+export AUTH_TOKEN=$(./scripts/get-token.sh)
 AWS_REGION=ap-south-1 \
 API_URL=https://<id>.execute-api.ap-south-1.amazonaws.com \
 SFN_ARN=arn:aws:states:ap-south-1:<account>:stateMachine:hermes-dev-document-pipeline-v1 \
@@ -185,11 +238,14 @@ DLQ_URL=https://sqs.ap-south-1.amazonaws.com/<account>/hermes-dev-outbox-dlq \
 
 | Layer | Check |
 |---|---|
-| 1 | `POST /assets` returns HTTP 202 with `executionId` |
-| 2+3 | Step Functions execution reaches `SUCCEEDED` within 60s |
-| 5 | `execution-read-model` contains the item (EventBridge → projection Lambda ran) |
-| 8 | `GET /executions/{executionId}` returns HTTP 200 with correct `workflowName` |
-| 7 | DLQ `ApproximateNumberOfMessages = 0` |
+| 0 | A request without a token gets HTTP 401 |
+| 1 | A small invoice is uploaded through `POST /uploads` and S3, and `POST /assets` returns HTTP 202 with `executionId` |
+| 2+3 | The Step Functions execution reaches `SUCCEEDED` within 60 s |
+| 5 | `execution-read-model` shows `COMPLETED`, and the file was classified as an invoice |
+| 8 | `GET /executions/{id}` and `GET /executions/{id}/text` return the result and the text |
+| 7 | The dead-letter queue is empty |
+
+The test uses a text file, so it does not call Textract. Upload a scanned page in the browser to check that part.
 
 ### Exit codes
 
@@ -211,6 +267,8 @@ DLQ_URL=https://sqs.ap-south-1.amazonaws.com/<account>/hermes-dev-outbox-dlq \
 | validate-worker | `/aws/lambda/hermes-dev-validate-worker` |
 | ocr-worker | `/aws/lambda/hermes-dev-ocr-worker` |
 | classify-worker | `/aws/lambda/hermes-dev-classify-worker` |
+| extract-worker | `/aws/lambda/hermes-dev-extract-worker` |
+| saga-compensator | `/aws/lambda/hermes-dev-saga-compensator` |
 | execution-projection | `/aws/lambda/hermes-dev-execution-projection` |
 | outbox-publisher | `/aws/lambda/hermes-dev-outbox-publisher` |
 | dlq-handler | `/aws/lambda/hermes-dev-dlq-handler` |
@@ -251,19 +309,17 @@ aws dynamodb query \
   --table-name hermes-dev-event-store \
   --region ap-south-1 \
   --key-condition-expression "PK = :pk" \
-  --expression-attribute-values '{":pk":{"S":"EXEC#<executionId>"}}' \
-  --output json | jq '.Items[] | {seq: .SK.S, type: .eventType.S}'
+  --expression-attribute-values '{":pk":{"S":"AGG#WorkflowExecution#<executionId>"}}' \
+  --output json | jq '.Items[] | {key: .SK.S, type: .eventType.S, outbox: .outboxStatus.S}'
 ```
 
 ### DynamoDB — inspect read model
 
 ```bash
-aws dynamodb scan \
+aws dynamodb get-item \
   --table-name hermes-dev-execution-read-model \
   --region ap-south-1 \
-  --filter-expression "contains(SK, :eid)" \
-  --expression-attribute-values '{":eid":{"S":"<executionId>"}}' \
-  --output json | jq '.Items[0]'
+  --key '{"PK":{"S":"TENANT#<tenantId>"},"SK":{"S":"EXEC#<executionId>"}}'
 ```
 
 ### DLQ depth
@@ -343,6 +399,7 @@ cd infra/environments/dev && terraform apply
    | `AccessDeniedException` (KMS) | Missing KMS IAM grant | Add `kms:Decrypt`/`kms:GenerateDataKey` to role |
    | `ResourceNotFoundException` (DynamoDB) | Wrong table name env var | Check `EVENT_STORE_TABLE` Lambda env var |
    | `AccessDeniedException` (DynamoDB) | Missing table action in policy | Add `dynamodb:PutItem`/`dynamodb:Query` |
+   | `TooManyRequestsException`, HTTP 503 without a log line | Lambda concurrency of the account is used up | Raise the quota (section 2) |
 
 ---
 
@@ -364,13 +421,12 @@ cd infra/environments/dev && terraform apply
      --region ap-south-1
    ```
 
-3. Verify `command-api` is publishing to the correct bus (`EVENT_BUS_NAME` env var):
+3. See whether the event left the outbox. If the event store shows `outboxStatus = PENDING`:
    ```bash
-   aws lambda get-function-configuration \
-     --function-name hermes-dev-command-api \
-     --region ap-south-1 \
-     --query 'Environment.Variables'
+   aws pipes describe-pipe --name hermes-dev-outbox --region ap-south-1 --query '[CurrentState,StateReason]'
+   aws logs tail /aws/lambda/hermes-dev-outbox-publisher --region ap-south-1 --since 15m
    ```
+   `outbox-republisher` publishes stranded events within 10 minutes once the cause is gone.
 
 ---
 
@@ -399,56 +455,45 @@ cd infra/environments/dev && terraform apply
      --region ap-south-1
    ```
 
-3. Confirm the Lambda has an event source mapping or EventBridge trigger:
-   ```bash
-   aws lambda list-event-source-mappings \
-     --function-name hermes-dev-execution-projection \
-     --region ap-south-1
-   ```
+3. Look for the missed events in the dead letters (section 8). After Lambda's own retries they are filed there and can be redriven.
 
 ---
 
 ## 8. DLQ Management
 
-### Check depth
+`dlq-handler` empties the dead-letter queue within seconds and files every message in the event store table (`DLQ#<queue>` / `MSG#<id>`, kept 90 days). So the queue itself is normally empty, and the alarm `hermes-dev-dlq-outbox-messages` tells you that something arrived. Work with the filed messages through the API. The caller must be in the `Admin` group.
 
 ```bash
-aws sqs get-queue-attributes \
-  --queue-url https://sqs.ap-south-1.amazonaws.com/<account>/hermes-dev-outbox-dlq \
-  --attribute-names ApproximateNumberOfMessages \
-  --region ap-south-1
+export BASE_URL=$(cd infra/environments/dev && terraform output -raw api_invoke_url)
+export AUTH_TOKEN=$(./scripts/get-token.sh)
 ```
 
-### Inspect messages (non-destructive)
+### List
 
 ```bash
-aws sqs receive-message \
-  --queue-url https://sqs.ap-south-1.amazonaws.com/<account>/hermes-dev-outbox-dlq \
-  --max-number-of-messages 1 \
-  --visibility-timeout 30 \
-  --region ap-south-1 \
-  --output json | jq .
+curl -s -H "Authorization: Bearer $AUTH_TOKEN" "${BASE_URL%/}/dlq?maxMessages=20" | jq
 ```
 
-### Redrive (manually re-queue a message)
+Look at `failureReason` and `eventType`. `isPoisonMessage` means that it failed 5 deliveries or more, so find the cause before you send it again. `canRedrive: false` means that there is nothing to send, for example because it is only the note that a batch of a stream failed; `outbox-republisher` publishes the events it was about.
+
+### Send again, after the cause is fixed
 
 ```bash
-aws sqs change-message-visibility \
-  --queue-url https://sqs.ap-south-1.amazonaws.com/<account>/hermes-dev-outbox-dlq \
-  --receipt-handle <handle> \
-  --visibility-timeout 0 \
-  --region ap-south-1
+curl -s -X POST -H "Authorization: Bearer $AUTH_TOKEN" "${BASE_URL%/}/dlq/<id>/redrive"
 ```
 
-Setting visibility to 0 makes it immediately available for reprocessing by `dlq-handler`.
-
-### Purge DLQ (irreversible — use only in dev)
+### Discard
 
 ```bash
-aws sqs purge-queue \
-  --queue-url https://sqs.ap-south-1.amazonaws.com/<account>/hermes-dev-outbox-dlq \
-  --region ap-south-1
+curl -s -X DELETE -H "Authorization: Bearer $AUTH_TOKEN" \
+  -d '{"reason":"test data"}' "${BASE_URL%/}/dlq/<id>"
 ```
+
+The message stays on file with who closed it, when and why. The same three actions exist in the CLI: `npx tsx shared/sdk/typescript/src/cli.ts dlq list`.
+
+### The queue itself is not empty
+
+Then `dlq-handler` is failing, and the alarm `hermes-dev-dlq-outbox-depth` fires as well. Check its log. The queue keeps messages for 14 days.
 
 ---
 
@@ -458,22 +503,27 @@ aws sqs purge-queue \
 
 | Component | Protection Mechanism | Specification |
 |---|---|---|
-| **API Gateway WAFv2** | AWS WAFv2 Web ACL (`hermes-dev-api-waf`) | Rate Limiting (1,000 requests / 5 min per IP), AWS Managed Common Ruleset |
+| **API Gateway** | Throttling | 50 requests per second, bursts of 100. JWT check on every route |
+| **AWS WAF** (off by default, `enable_waf`) | Web ACL `hermes-dev-web-waf` on CloudFront | Rate limit per IP, AWS managed rules |
 | **S3 Buckets** | Public Access Block & Lifecycle Configuration | Block all public access; non-current versions transition to `STANDARD_IA` at 30 days, `GLACIER` at 90 days, expire at 180 days |
 | **KMS Customer Keys** | Automatic CMK Key Rotation | `enable_key_rotation = true` enabled on KMS Customer Managed Key |
-| **Tenant Isolation** | Strict Application-Level Enforcer | Non-admin cross-tenant request prevention (`TenantIsolationError`) |
-| **Role-Based Access** | Cognito User Pool Groups (`Admin`, `User`, `Service`) | M2M authentication & role privilege checks (`RBACError`) |
+| **Tenant Isolation** | Strict Application-Level Enforcer | The tenant comes from the token; another tenant's execution gets the same 404 as an unknown one, anything else a 403 (`TenantIsolationError`) |
+| **Role-Based Access** | Cognito User Pool Groups (`Admin`, `User`, `Service`) | Role checks in every handler (`RBACError`) |
 
-### Disaster Recovery (DR) Metrics
+### Disaster Recovery
 
-| Metric | Target | Description |
+Hermes runs in one region.
+
+| | Target | Based on |
 |---|---|---|
-| **RPO (Recovery Point Objective)** | **< 1 Second** | DynamoDB Global Tables & Point-in-Time Recovery (PITR) continuously stream event store data |
-| **RTO (Recovery Time Objective)** | **< 5 Minutes** | Multi-Region EventBridge routing & Step Functions workflow registry failover |
+| **RPO** (data that may be lost) | 5 minutes | DynamoDB point-in-time recovery restores to any second up to about 5 minutes ago. S3 buckets are versioned |
+| **RTO** (time until it works again) | 4 hours | Restore the table, point Terraform at it, replay the EventBridge archive |
+
+The first half was practised on 31 December 2026: a copy of the event store was ready after 4 minutes and equal to the original ([`EVIDENCE.md`](EVIDENCE.md)). Switching the platform to a restored table has not been tried. `infra/modules/multi-region-dr` is a building block for a second region and is not used by any environment.
 
 ### DynamoDB Point-in-Time Recovery (PITR)
 
-Both `event-store` and `execution-read-model` have PITR enabled. To restore:
+The event store and all read models have PITR enabled. To restore:
 
 ```bash
 aws dynamodb restore-table-to-point-in-time \
@@ -483,13 +533,17 @@ aws dynamodb restore-table-to-point-in-time \
   --region ap-south-1
 ```
 
-After restore: update `EVENT_STORE_TABLE` env var on affected Lambdas, or swap the table via a Terraform variable.
+The copy has the items, keys, indexes and encryption of the original. Its stream, point-in-time recovery and TTL are **off**, so after a restore:
 
-> The `execution-read-model` is fully reconstructable from the event store by replaying all `WorkflowExecutionStarted` events through `execution-projection`. PITR is a fast-path convenience, not a hard requirement for the read model.
+1. Turn all three on (stream with new and old images, as in `infra/modules/dynamodb-table`).
+2. Point the outbox Pipe and `snapshot-trigger` at the new stream. Without this, no event leaves the table.
+3. Set the new name as `EVENT_STORE_TABLE` on the functions, or swap the table in Terraform.
 
-### Replay Read Model from Events
+> The read models can be rebuilt from events, so only the event store has to be restored.
 
-If the read model is corrupted or out of sync, replay by re-processing events from the event store (the source of truth). The `outbox-republisher` & `snapshot-trigger` handle continuous recovery. For the read model specifically, re-triggering `execution-projection` against all historical `WorkflowExecutionStarted` events reconstructs state with zero data loss.
+### Rebuild a Read Model from Events
+
+For the last 90 days, replay the EventBridge archive (section 11). Older events are only in the event store; republishing those needs a small script that does not exist yet.
 
 ---
 
@@ -497,20 +551,17 @@ If the read model is corrupted or out of sync, replay by re-processing events fr
 
 | Severity | Condition | Response SLA | Action |
 |---|---|---|---|
-| **SEV-1** | DLQ depth > 100 **or** `command-api` error rate > 5% **or** Step Functions execution failures > 10% | 15 minutes | Page primary on-call. Stop all releases. |
-| **SEV-2** | DLQ depth > 0 **and** not draining **or** execution-projection lag > 5 minutes | 1 hour | Investigate `dlq-handler` logs. Check EventBridge rule state. |
+| **SEV-1** | More than 100 open dead letters **or** `command-api` error rate > 5% **or** Step Functions execution failures > 10% | 15 minutes | Page primary on-call. Stop all releases. |
+| **SEV-2** | Dead letters arriving repeatedly **or** events `PENDING` for more than 10 minutes | 1 hour | List the dead letters (section 8). Check the EventBridge rules and the outbox pipe. |
 | **SEV-3** | Any single Lambda `AccessDeniedException` | 4 hours | Add missing IAM/KMS grant, `terraform apply`, redeploy Lambda. |
-| **SEV-4** | Smoke test failing in CI | Next business day | Run `bundle-lambdas.sh` + `deploy-lambdas.sh`. Check CloudWatch Logs. |
+| **SEV-4** | Smoke test failing after a deploy | Next business day | Run `bundle-lambdas.sh` + `deploy-lambdas.sh`. Check CloudWatch Logs. |
 
 ### First 5 minutes checklist (any incident)
 
 ```bash
-# 1. Is the API responding? (AUTH_TOKEN: see "Getting a token" in DEVELOPMENT.md)
+# 1. Is the API responding?
 curl -s -o /dev/null -w "%{http_code}" \
-  -X POST $API_URL/assets \
-  -H "Authorization: Bearer $AUTH_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"s3Key":"healthcheck","workflowName":"document-pipeline-v1"}'
+  -H "Authorization: Bearer $AUTH_TOKEN" "${BASE_URL%/}/executions"
 
 # 2. Are Lambda functions running the latest code?
 aws lambda get-function-configuration \
@@ -518,10 +569,8 @@ aws lambda get-function-configuration \
   --region ap-south-1 \
   --query '[CodeSha256, LastModified]'
 
-# 3. Is DLQ growing?
-aws sqs get-queue-attributes \
-  --queue-url https://sqs.ap-south-1.amazonaws.com/<account>/hermes-dev-outbox-dlq \
-  --attribute-names ApproximateNumberOfMessages --region ap-south-1
+# 3. Are there dead letters?
+curl -s -H "Authorization: Bearer $AUTH_TOKEN" "${BASE_URL%/}/dlq" | jq '.messages | length'
 
 # 4. Did the last Step Functions execution succeed?
 aws stepfunctions list-executions \
@@ -534,7 +583,7 @@ aws stepfunctions list-executions \
 
 ## 11. EventBridge Archive Replay Operational Runbook
 
-Hermes provisions an immutable 90-day EventBridge Event Archive (`${local.prefix}-events-archive`) attached to the `hermes-dev-events` bus (`infra/modules/eventbridge/main.tf`).
+Hermes provisions an immutable 90-day EventBridge Event Archive (`hermes-dev-events-archive`) attached to the `hermes-dev-events` bus (`infra/modules/eventbridge/main.tf`).
 
 ### When to Initiate an Event Replay
 
@@ -543,29 +592,29 @@ Use event replay when:
 2. A bug in a projection function was fixed, requiring historical read model state to be re-computed.
 3. A disaster recovery or new region bring-up requires populating CQRS read models from historical integration events.
 
-### Step 1 — Identify Replay Time Window & Event Types
-
-Determine the start and end timestamp (ISO 8601 UTC) and event types to reprocess:
+### Step 1 — Choose the Time Window and the Rules
 
 ```bash
-EXPORT_START="2026-08-12T00:00:00Z"
-EXPORT_END="2026-08-12T14:00:00Z"
-BUS_ARN="arn:aws:events:ap-south-1:<account_id>:event-bus/hermes-dev-events"
-ARCHIVE_ARN="arn:aws:events:ap-south-1:<account_id>:archive/hermes-dev-events-archive"
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+BUS_ARN="arn:aws:events:ap-south-1:$ACCOUNT:event-bus/hermes-dev-events"
+ARCHIVE_ARN="arn:aws:events:ap-south-1:$ACCOUNT:archive/hermes-dev-events-archive"
+
+# The rule of the projection to rebuild
+RULE_ARN=$(aws events list-rules --event-bus-name hermes-dev-events --region ap-south-1 \
+  --query "Rules[?contains(Name,'execution-projection')].Arn" --output text)
 ```
+
+> **Always name the rules.** A replay without `FilterArns` reaches every rule on the bus. It would start the state machine again for each old document and send old webhooks a second time.
 
 ### Step 2 — Start the Replay
 
-Execute `aws events start-replay` with event-type filtering:
-
 ```bash
 aws events start-replay \
-  --event-source-arn "$ARCHIVE_ARN" \
-  --destination "$BUS_ARN" \
   --replay-name "projection-recovery-$(date +%Y%m%d%H%M%S)" \
-  --event-start-time "$EXPORT_START" \
-  --event-end-time "$EXPORT_END" \
-  --event-pattern '{"detail-type":["WorkflowExecutionStarted","StepCompleted","StepFailed","WorkflowExecutionCompleted"]}' \
+  --event-source-arn "$ARCHIVE_ARN" \
+  --event-start-time 2026-08-12T00:00:00Z \
+  --event-end-time 2026-08-12T14:00:00Z \
+  --destination "{\"Arn\":\"$BUS_ARN\",\"FilterArns\":[\"$RULE_ARN\"]}" \
   --region ap-south-1
 ```
 
@@ -587,9 +636,8 @@ aws events list-replays \
   --region ap-south-1
 ```
 
-### Expected Replay Behavior & Idempotency Controls
+### What to Expect
 
-- **Re-delivery**: EventBridge re-emits events into `hermes-dev-events` with original payload timestamps intact.
-- **Consumer Idempotency**: All projection Lambdas (`execution-projection`, `opensearch-projection`, `usage-projection`) are idempotent. They check event sequence numbers and use conditional DynamoDB updates to avoid double-counting or overwriting newer state.
-- **Step Functions Protection**: During replay, EventBridge targets for Step Functions use state-machine execution naming derived from `executionId`. Step Functions rejects duplicate execution names gracefully (`ExecutionAlreadyStarted`), preventing duplicate workflow triggers.
-
+- The events arrive with their original content, minute by minute, not in exact order.
+- `execution-projection` compares sequence numbers, `usage-projection` remembers event ids, and `opensearch-projection` overwrites by execution id. So nothing is counted twice and nothing newer is overwritten.
+- If a read model holds wrong data, delete the affected items first. Otherwise the sequence check skips the old events.

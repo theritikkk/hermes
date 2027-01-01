@@ -6,18 +6,17 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * Request to replay a workflow execution.
+ * Request to plan the replay of a workflow execution.
  *
  * <p>Supports three replay modes:
  * <ol>
  *   <li><b>Full replay</b> — omit {@code fromStep}, {@code replayToSequence}, and
- *       {@code replayToTimestamp}. The entire event stream is re-projected and
- *       all steps are re-dispatched.</li>
+ *       {@code replayToTimestamp}. All steps run again.</li>
  *   <li><b>From-step replay</b> — set {@code fromStep}. All steps completed before
- *       this step are injected from cache; this step onwards are re-dispatched.</li>
+ *       this step are taken over; this step onwards run again.</li>
  *   <li><b>Point-in-time replay</b> — set {@code replayToSequence} or
  *       {@code replayToTimestamp}. State is projected to the given boundary;
- *       steps after the boundary are re-dispatched.</li>
+ *       steps after the boundary run again.</li>
  * </ol>
  */
 @Data
@@ -28,7 +27,7 @@ public class ReplayExecutionRequest {
     @NotBlank(message = "executionId is required")
     private String executionId;
 
-    /** Optional. Re-dispatch only from this step; inject cached outputs for all prior completed steps. */
+    /** Optional. Run again only from this step; take over the outputs of all prior completed steps. */
     private String fromStep;
 
     /** Optional. Time-travel by sequence number: project state at exactly this sequence. */
@@ -40,6 +39,6 @@ public class ReplayExecutionRequest {
     /** When true, completed steps before the replay boundary are skipped using cached outputs. */
     private boolean skipCompletedSteps = true;
 
-    /** Human-readable reason for this replay, stored on the ReplayJob record. */
+    /** Human-readable reason for this replay. */
     private String reason;
 }

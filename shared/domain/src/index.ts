@@ -1,3 +1,5 @@
+import type { InvoiceField, InvoiceRecord } from './invoice';
+
 export const DEFAULT_TENANT_ID = 'tenant-dev';
 
 export type AggregateType = 'WorkflowExecution' | 'Asset' | 'Idempotency';
@@ -24,14 +26,21 @@ export interface AssetRegisteredPayload {
   contentType: string;
   workflowName: string;
   workflowVersion: number;
+  /** Execution started by this registration. Lets a retried request return the same id. */
+  executionId?: string;
 }
 
+export type ExecutionPriority = 'NORMAL' | 'HIGH' | 'CRITICAL';
+
+/** Current shape (v3). Older stored versions are upcast on read, see @hermes/event-store. */
 export interface WorkflowExecutionStartedPayload {
   executionId: string;
   workflowName: string;
   workflowVersion: number;
   assetId: string;
   s3Key: string;
+  priority: ExecutionPriority;
+  correlationGroupId: string;
 }
 
 export interface StepScheduledPayload {
@@ -61,9 +70,9 @@ export interface WorkflowExecutionCompletedPayload {
 
 export interface WorkflowExecutionFailedPayload {
   executionId: string;
-  workflowName?: string;
   reason: string;
   failedStep?: string;
+  workflowName?: string;
 }
 
 export interface WorkflowExecutionReplayStartedPayload {
@@ -79,7 +88,17 @@ export interface WorkflowExecutionReplayStartedPayload {
 export interface CompensationTriggeredPayload {
   executionId: string;
   stepName: string;
+  action: string;
   reason: string;
+}
+
+export interface CompensationCompletedPayload {
+  executionId: string;
+  stepName: string;
+  action: string;
+  /** Steps still waiting to be compensated. 0 means the rollback is finished. */
+  remaining: number;
+  result?: Record<string, unknown>;
 }
 
 export interface RetryScheduledPayload {
@@ -133,6 +152,35 @@ export interface ExecutionRetriedPayload {
   retriedAt: string;
 }
 
+export interface DocumentReviewedPayload {
+  executionId: string;
+  decision: ReviewDecision;
+  reviewedBy: string;
+  reason?: string;
+  /** The fields after the person's corrections. */
+  fields: InvoiceField[];
+  corrections: Correction[];
+  /** Only for an approval. */
+  invoice?: InvoiceRecord;
+}
+
+/** An approved invoice has to reach the tenant's other systems. */
+export interface DeliveryRequestedPayload {
+  executionId: string;
+  invoice: InvoiceRecord;
+  fileName: string;
+  requestedBy: string;
+}
+
+export interface DeliveryRecordedPayload {
+  executionId: string;
+  target: string;
+  status: 'delivered' | 'failed' | 'not_configured';
+  /** Where to find it there, such as the link to a sheet. */
+  reference?: string;
+  error?: string;
+}
+
 export type DomainEvent =
   | EventEnvelope<AssetRegisteredPayload>
   | EventEnvelope<WorkflowExecutionStartedPayload>
@@ -143,13 +191,17 @@ export type DomainEvent =
   | EventEnvelope<WorkflowExecutionFailedPayload>
   | EventEnvelope<WorkflowExecutionReplayStartedPayload>
   | EventEnvelope<CompensationTriggeredPayload>
+  | EventEnvelope<CompensationCompletedPayload>
   | EventEnvelope<RetryScheduledPayload>
   | EventEnvelope<SnapshotCreatedPayload>
   | EventEnvelope<WebhookDeliveredPayload>
   | EventEnvelope<NotificationSentPayload>
   | EventEnvelope<ExecutionCancelledPayload>
   | EventEnvelope<ExecutionTimedOutPayload>
-  | EventEnvelope<ExecutionRetriedPayload>;
+  | EventEnvelope<ExecutionRetriedPayload>
+  | EventEnvelope<DocumentReviewedPayload>
+  | EventEnvelope<DeliveryRequestedPayload>
+  | EventEnvelope<DeliveryRecordedPayload>;
 
 export const EventTypes = {
   AssetRegistered: 'AssetRegistered',
@@ -161,6 +213,7 @@ export const EventTypes = {
   WorkflowExecutionFailed: 'WorkflowExecutionFailed',
   WorkflowExecutionReplayStarted: 'WorkflowExecutionReplayStarted',
   CompensationTriggered: 'CompensationTriggered',
+  CompensationCompleted: 'CompensationCompleted',
   RetryScheduled: 'RetryScheduled',
   SnapshotCreated: 'SnapshotCreated',
   WebhookDelivered: 'WebhookDelivered',
@@ -168,6 +221,9 @@ export const EventTypes = {
   ExecutionCancelled: 'ExecutionCancelled',
   ExecutionTimedOut: 'ExecutionTimedOut',
   ExecutionRetried: 'ExecutionRetried',
+  DocumentReviewed: 'DocumentReviewed',
+  DeliveryRequested: 'DeliveryRequested',
+  DeliveryRecorded: 'DeliveryRecorded',
 } as const;
 
 export interface RegisterAssetCommand {
@@ -179,6 +235,8 @@ export interface RegisterAssetCommand {
   workflowName?: string;
   workflowVersion?: number;
   clientRequestId?: string;
+  /** Cognito user id of the caller, for the audit trail. */
+  requestedBy?: string;
 }
 
 export interface RecordStepResultCommand {
@@ -192,7 +250,81 @@ export interface RecordStepResultCommand {
   retryable?: boolean;
 }
 
-export type Command = RegisterAssetCommand | RecordStepResultCommand;
+/** The orchestrator gave up on the execution (retries exhausted). */
+export interface FailExecutionCommand {
+  commandType: 'FailExecution';
+  tenantId: string;
+  executionId: string;
+  reason: string;
+}
+
+/** Roll back one completed step of a failed execution. */
+export interface CompensateStepCommand {
+  commandType: 'CompensateStep';
+  tenantId: string;
+  executionId: string;
+  stepName: string;
+}
+
+/** Process a finished execution's document again, as a new execution linked to it. */
+export interface ReplayExecutionCommand {
+  commandType: 'ReplayExecution';
+  tenantId: string;
+  executionId: string;
+  /** Defaults to the step that failed, or to the first step. */
+  fromStep?: string;
+  reason?: string;
+  requestedBy?: string;
+}
+
+export type ReviewDecision = 'approved' | 'rejected';
+
+export interface Correction {
+  name: string;
+  label?: string;
+  from?: string;
+  to?: string;
+}
+
+/** A person's decision about an invoice, with the fields as they corrected them. */
+export interface ReviewDocumentCommand {
+  commandType: 'ReviewDocument';
+  tenantId: string;
+  executionId: string;
+  decision: ReviewDecision;
+  /** Checked by the handler. Without it, the fields stay as they were read. */
+  fields?: unknown;
+  reason?: string;
+  reviewedBy: string;
+}
+
+/** Send an approved invoice again, after a delivery that did not work. */
+export interface RequestDeliveryCommand {
+  commandType: 'RequestDelivery';
+  tenantId: string;
+  executionId: string;
+  requestedBy: string;
+}
+
+export interface RecordDeliveryCommand {
+  commandType: 'RecordDelivery';
+  tenantId: string;
+  executionId: string;
+  target: string;
+  status: DeliveryRecordedPayload['status'];
+  reference?: string;
+  error?: string;
+}
+
+export type Command =
+  | RegisterAssetCommand
+  | RecordStepResultCommand
+  | FailExecutionCommand
+  | CompensateStepCommand
+  | ReplayExecutionCommand
+  | ReviewDocumentCommand
+  | RequestDeliveryCommand
+  | RecordDeliveryCommand;
 
 export type ExecutionStatus =
   | 'PENDING'
@@ -210,6 +342,7 @@ export interface StepState {
   error?: string;
   completedAt?: string;
   nextAttemptAt?: string;
+  sequence?: number;
 }
 
 export interface WorkflowExecutionAggregate {
@@ -218,8 +351,15 @@ export interface WorkflowExecutionAggregate {
   workflowName: string;
   workflowVersion: number;
   assetId: string;
+  s3Key: string;
   status: ExecutionStatus;
   steps: Record<string, StepState>;
+  /** Step names in the order they completed. Compensation walks this backwards. */
+  completedStepOrder: string[];
+  compensation: { triggered: string[]; completed: string[] };
+  /** Absent until a person has decided. */
+  review?: { decision: ReviewDecision; invoice?: InvoiceRecord };
+  delivery?: { status: 'requested' | DeliveryRecordedPayload['status'] };
   version: number;
 }
 
@@ -231,6 +371,7 @@ export interface AssetAggregate {
   workflowName: string;
   workflowVersion: number;
   registered: boolean;
+  executionId?: string;
   version: number;
 }
 
@@ -265,6 +406,9 @@ export class TenantIsolationError extends Error {
   }
 }
 
+/** An id that belongs to another tenant. Callers get the same answer as for an unknown id. */
+export class ForeignExecutionError extends TenantIsolationError {}
+
 export class RBACError extends Error {
   constructor(message: string) {
     super(message);
@@ -272,57 +416,71 @@ export class RBACError extends Error {
   }
 }
 
-/** Thrown when a request carries no verified login. Handlers answer it with HTTP 401. */
 export class UnauthenticatedError extends Error {
-  constructor(message = 'Authentication required') {
+  constructor(message = 'authentication required') {
     super(message);
     this.name = 'UnauthenticatedError';
   }
 }
 
 /**
- * Reads a group or role claim into a list of role names.
- *
- * Tokens carry `cognito:groups` as an array, but the API Gateway HTTP API hands
- * array claims to Lambda as one string, such as "[Admin User]".
+ * API Gateway HTTP APIs flatten array claims into one string, so a user in two
+ * Cognito groups arrives as "[Admin User]". ID tokens decoded elsewhere give a
+ * real array. Accept both.
  */
-function parseRoles(rawGroups: unknown): Role[] {
-  if (Array.isArray(rawGroups)) return rawGroups.map(String) as Role[];
-  if (typeof rawGroups !== 'string') return ['User'];
-
-  const list = /^\[(.*)\]$/.exec(rawGroups.trim());
-  if (!list) return [rawGroups as Role];
-  return list[1].split(/[\s,]+/).filter(Boolean) as Role[];
+function parseRoles(raw: unknown): Role[] {
+  if (Array.isArray(raw)) return raw.map(String) as Role[];
+  if (typeof raw !== 'string') return ['User'];
+  const roles = raw.replace(/^\[|\]$/g, '').split(/[\s,]+/).filter(Boolean);
+  return roles.length > 0 ? (roles as Role[]) : ['User'];
 }
 
 /**
- * Builds the caller's identity from the JWT claims that API Gateway has verified.
+ * Builds the caller's identity from the JWT claims that API Gateway verified.
  *
- * Nothing else in the request is trusted. The client writes the headers and the
- * body, so a tenant or a role found there is never proof of who is calling. A
- * request without verified claims is refused, even if the authorizer is missing
- * from the route.
+ * Header-based identity (x-tenant-id / x-role) is spoofable and exists only for
+ * local runs. It is ignored unless ALLOW_HEADER_AUTH=true.
  */
 export function extractAuthContext(event: any): AuthContext {
   const claims = event.requestContext?.authorizer?.jwt?.claims;
-  if (!claims) throw new UnauthenticatedError();
 
-  const tenantId = (
-    claims['custom:tenantId'] ??
-    claims['custom:tenant_id'] ??
-    claims['tenantId'] ??
-    DEFAULT_TENANT_ID
-  ) as string;
+  if (claims) {
+    const tenantId = (
+      claims['custom:tenantId'] ??
+      claims['custom:tenant_id'] ??
+      claims['tenantId'] ??
+      '' // enforceTenantIsolation rejects a token without a tenant (ADR-017)
+    ) as string;
 
-  const userId = (
-    claims['sub'] ??
-    claims['username'] ??
-    'anonymous'
-  ) as string;
+    const userId = (
+      claims['sub'] ??
+      claims['username'] ??
+      'anonymous'
+    ) as string;
 
-  const roles = parseRoles(claims['cognito:groups'] ?? claims['roles'] ?? claims['custom:role']);
+    // Only from groups, which an administrator assigns. A user may be able to
+    // change an attribute such as custom:role.
+    const roles = parseRoles(claims['cognito:groups']);
 
-  return { tenantId, userId, roles, isAuthenticated: true };
+    return { tenantId, userId, roles, isAuthenticated: true };
+  }
+
+  if (process.env.ALLOW_HEADER_AUTH !== 'true') {
+    throw new UnauthenticatedError();
+  }
+
+  const headerTenant = event.headers?.['x-tenant-id'] || event.headers?.['X-Tenant-ID'];
+  const headerRole = event.headers?.['x-role'] || event.headers?.['X-Role'];
+  const roles: Role[] = headerRole
+    ? [headerRole as Role]
+    : ['User'];
+
+  return {
+    tenantId: headerTenant || DEFAULT_TENANT_ID,
+    userId: 'dev-user',
+    roles,
+    isAuthenticated: false,
+  };
 }
 
 export function enforceTenantIsolation(auth: AuthContext, requestedTenantId?: string): string {
@@ -338,6 +496,10 @@ export function enforceTenantIsolation(auth: AuthContext, requestedTenantId?: st
     );
   }
 
+  if (!auth.tenantId) {
+    throw new TenantIsolationError('TenantIsolationError: token has no custom:tenantId claim');
+  }
+
   return auth.tenantId;
 }
 
@@ -351,3 +513,8 @@ export function enforceRBAC(auth: AuthContext, requiredRole: Role): void {
     );
   }
 }
+
+export * from './artifacts';
+export * from './invoice';
+export * from './aggregates';
+export * from './workflow-definitions';

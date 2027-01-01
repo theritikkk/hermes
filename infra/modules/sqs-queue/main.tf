@@ -1,8 +1,9 @@
 # Dead Letter Queue
 resource "aws_sqs_queue" "dlq" {
-  name                      = "${var.name}-dlq"
-  message_retention_seconds = var.dlq_retention_seconds
-  kms_master_key_id         = var.kms_key_id
+  name                       = "${var.name}-dlq"
+  visibility_timeout_seconds = var.visibility_timeout_seconds
+  message_retention_seconds  = var.dlq_retention_seconds
+  kms_master_key_id          = var.kms_key_id
 
   tags = var.tags
 }
@@ -23,22 +24,20 @@ resource "aws_sqs_queue" "this" {
   tags = var.tags
 }
 
-# Allow DynamoDB Streams to send to this queue (for outbox pattern)
-resource "aws_sqs_queue_policy" "this" {
-  count     = var.allow_dynamodb_streams ? 1 : 0
-  queue_url = aws_sqs_queue.this.id
+# EventBridge rules use the DLQ for events they could not deliver to a target.
+resource "aws_sqs_queue_policy" "dlq" {
+  count     = var.eventbridge_rule_arn_pattern != null ? 1 : 0
+  queue_url = aws_sqs_queue.dlq.id
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { Service = "dynamodb.amazonaws.com" }
+      Principal = { Service = "events.amazonaws.com" }
       Action    = "sqs:SendMessage"
-      Resource  = aws_sqs_queue.this.arn
+      Resource  = aws_sqs_queue.dlq.arn
       Condition = {
-        ArnLike = {
-          "aws:SourceArn" = var.dynamodb_stream_arn
-        }
+        ArnLike = { "aws:SourceArn" = var.eventbridge_rule_arn_pattern }
       }
     }]
   })

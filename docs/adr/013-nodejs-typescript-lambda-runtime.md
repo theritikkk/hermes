@@ -12,7 +12,7 @@ This is a deliberate deviation, not accidental stack drift. It should be documen
 
 ## Decision
 
-Use **Node.js 20 + TypeScript** for all Lambda functions in Phase 1:
+Use **Node.js + TypeScript** for all Lambda functions in Phase 1. The functions run on Node.js 22 since December 2026, because AWS no longer supports Node.js 20:
 
 - Thin command handlers, activity workers, and projection Lambdas
 - Shared domain logic in `@hermes/domain`, `@hermes/command-handlers`, `@hermes/event-store`
@@ -26,13 +26,13 @@ Java/Spring Boot remains a valid choice for Phase 2+ **if** a component needs it
 
 - Faster cold starts for small, I/O-bound handlers (command-api, projections)  typically hundreds of ms vs multi-second JVM
 - Smaller deployment packages for thin handlers
-- TypeScript aligns with React frontend and JSON-heavy workflow/event payloads
+- TypeScript suits JSON-heavy workflow and event payloads
 - npm workspaces keep domain, event store, and handlers in one repo with shared types
 
 **Negative**
 
 - Deviates from stated brief  must be explained in README/ADRs
-- Weaker ecosystem for some document-processing libraries (OCR)  Phase 2 may use container Lambdas (Java or Python) for specific activities only
+- Weaker ecosystem for some document-processing libraries (OCR)  text recognition uses Amazon Textract, so no library is needed
 - No Spring's DI/validation conventions  we own handler wiring explicitly
 
 ## Alternatives Considered

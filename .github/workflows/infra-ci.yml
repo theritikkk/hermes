@@ -55,7 +55,7 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_TERRAFORM_ROLE_DEV }}
-          aws-region: us-east-1
+          aws-region: ap-south-1
         continue-on-error: true   # Plan shows diff even without real AWS access
       - name: Terraform Init
         working-directory: infra/environments/dev

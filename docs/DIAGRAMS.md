@@ -13,6 +13,7 @@ sequenceDiagram
     participant API as Command API (Lambda)
     participant ES as DynamoDB Event Store
     participant Stream as DynamoDB Streams
+    participant Pipe as EventBridge Pipe
     participant SQS as Outbox SQS Queue
     participant Pub as outbox-publisher Lambda
     participant EB as EventBridge
@@ -20,55 +21,56 @@ sequenceDiagram
     participant Proj as execution-projection Lambda
     participant RM as DynamoDB Read Model
 
-    Client->>API: POST /api/v1/executions (StartWorkflow)
-    API->>ES: TransactWriteItems (META + EVT#1)
-    ES-->>API: 200 OK (ExecutionId)
+    Client->>API: POST /assets {assetId, s3Key} (file already uploaded)
+    API->>ES: TransactWriteItems (AssetRegistered + WorkflowExecutionStarted + both META)
+    ES-->>API: stored
     API-->>Client: 202 Accepted { executionId }
 
-    ES-->>Stream: CDC Stream Record
-    Stream->>SQS: Forward Event Item
+    ES-->>Stream: Stream record
+    Stream->>Pipe: New events with outboxStatus = PENDING
+    Pipe->>SQS: Forward event item
     SQS->>Pub: SQS Event Batch
     Pub->>EB: PutEvents (WorkflowExecutionStarted)
-    Pub->>ES: Mark Event Status = PUBLISHED
+    Pub->>ES: outboxStatus = PUBLISHED
 
-    par Event Bridge Fan-Out
+    par EventBridge fan-out
         EB->>SFN: Trigger State Machine (Native Target)
         EB->>Proj: Forward Event
     end
 
-    Proj->>RM: UpdateExpression (Set status=RUNNING)
-    SFN->>SFN: Execute Activity Steps...
+    Proj->>RM: UpdateItem (status = RUNNING)
+    loop validate, ocr, classify, extract
+        SFN->>SFN: Worker runs and appends StepCompleted to the event store
+    end
+    Note over ES,Proj: Every StepCompleted takes the same path to the projections
 ```
 
 ---
 
-## 2. Saga Compensation State Machine
+## 2. Saga Compensation
+
+What the execution's `status` and `compensationStatus` go through:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> RUNNING: Start Execution
+    [*] --> RUNNING: WorkflowExecutionStarted
+    RUNNING --> RUNNING: StepCompleted
+    RUNNING --> COMPLETED: WorkflowExecutionCompleted
+    RUNNING --> FAILED: a step used up its retries, WorkflowExecutionFailed
 
-    state RUNNING {
-        [*] --> RecordForwardStep
-        RecordForwardStep --> RecordForwardStep: StepCompleted
+    state FAILED {
+        [*] --> Check
+        Check --> COMPENSATING: a completed step has a compensation, CompensationTriggered
+        Check --> Nothing: nothing to undo
+        COMPENSATING --> COMPENSATING: CompensationCompleted + CompensationTriggered for the step before
+        COMPENSATING --> COMPENSATED: CompensationCompleted for the first step
     }
 
-    RUNNING --> COMPENSATING: StepFailed / Failure Trigger
-    RUNNING --> COMPLETE: All Steps Completed
-
-    state COMPENSATING {
-        [*] --> FetchCompletedForwardSteps
-        FetchCompletedForwardSteps --> ComputeLIFOOrder
-        ComputeLIFOOrder --> ExecuteCompensationAction
-        ExecuteCompensationAction --> RecordCompensationCompleted
-        RecordCompensationCompleted --> ExecuteCompensationAction: Next Step in LIFO
-        RecordCompensationCompleted --> AllCompensated: End of LIFO List
-    }
-
-    COMPENSATING --> COMPENSATED: AllCompensated
-    COMPLETE --> [*]
-    COMPENSATED --> [*]
+    COMPLETED --> [*]
+    FAILED --> [*]
 ```
+
+`saga-compensator` runs one compensation per event, last completed step first. In `document-pipeline-v1` only `ocr` has one: it deletes the stored text.
 
 ---
 
@@ -78,23 +80,23 @@ stateDiagram-v2
 flowchart TB
     subgraph Storage["DynamoDB Single-Table"]
         direction TB
-        E1["EVT#0000000001: WorkflowExecutionStarted"]
-        E2["EVT#0000000002: StepCompleted (validate)"]
-        S1["SNAP#0000000050: AggregateSnapshot (Seq 50)"]
-        E51["EVT#0000000051: StepCompleted (ocr)"]
-        E52["EVT#0000000052: StepCompleted (classify)"]
+        E1["EVT#0000000001#id: WorkflowExecutionStarted"]
+        E2["EVT#0000000002#id: StepCompleted"]
+        S1["SNAP#0000000050: state after event 50"]
+        E51["EVT#0000000051#id"]
+        E52["EVT#0000000052#id"]
     end
 
-    subgraph Reader["Snapshot-Aware EventStoreReader"]
+    subgraph Reader["DynamoEventStore (TypeScript) or DynamoDbEventStoreReader (Java)"]
         Query["Query SNAP# Descending (Limit 1)"]
-        Hit{"Snapshot Found?"}
+        Hit{"Snapshot with the current schemaVersion?"}
         LoadPartial["Load Events from Sequence 51+"]
         LoadAll["Load Events from Sequence 1+"]
     end
 
-    subgraph ReplayEngine["ReplayService / Projector"]
-        Project["ExecutionStateProjector.projectToEnd()"]
-        Delta["Compute Replay Delta (Cached vs Re-dispatch)"]
+    subgraph Fold["Reducer"]
+        Project["Fold the events onto the snapshot"]
+        Use["Current state for a command, or a past state for replay-service"]
     end
 
     Query --> Hit
@@ -102,5 +104,7 @@ flowchart TB
     Hit -- No --> LoadAll
     LoadPartial --> E51 & E52 --> Project
     LoadAll --> E1 & E2 & E51 & E52 --> Project
-    Project --> Delta
+    Project --> Use
 ```
+
+A document has 6 to 15 events, so `document-pipeline-v1` does not reach the snapshot threshold of 50. The diagram shows a longer workflow.

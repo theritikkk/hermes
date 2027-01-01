@@ -10,23 +10,25 @@ As executions accumulate events, replaying 200+ events to process a single step 
 
 ## Decision
 
-Every 50 events (configurable via `SNAPSHOT_THRESHOLD`), the `snapshot-trigger` Lambda creates a `SNAP#` item in the DynamoDB event store table.
+Every 50 events (configurable via `SNAPSHOT_THRESHOLD`), the `snapshot-trigger` Lambda, which reads the table's stream, writes a `SNAP#` item to the event store table.
 
 Aggregate loading starts from the latest snapshot and replays only the delta events:
-- Read latest snapshot item (`SNAP#<sequence>`) from DynamoDB.
-- Resume event stream loading from `snapshot.resumeFromSequence()`.
-- Fold only subsequent delta events onto the snapshot state.
+- `DynamoEventStore` reads the latest snapshot (`SNAP#<sequence>`) and the events after it.
+- The snapshot is built by the same reducer that continues from it (`shared/domain/src/aggregates.ts`).
+- Snapshots carry a `schemaVersion`. One from an older reducer is ignored, and the whole stream is read instead.
+
+The document pipeline has 6 to 15 events per execution, so in practice it never reaches the threshold. Snapshots matter for longer workflows.
 
 ## Consequences
 
 **Positive**
 
 - Reduces aggregate replay cost and latency from $O(n\text{ total events})$ to $O(n\text{ delta events since last snapshot})$.
-- Drastically reduces DynamoDB read capacity consumption for long-running workflows.
+- Fewer read units for long-running workflows.
 
 **Negative**
 
-- Snapshot items must be explicitly versioned (with a `schemaVersion` field) for forward and backward schema compatibility.
+- `schemaVersion` has to be raised whenever the reducer's state changes.
 - Adds snapshot trigger worker invocation overhead on every threshold boundary.
 
 ## Alternatives Considered

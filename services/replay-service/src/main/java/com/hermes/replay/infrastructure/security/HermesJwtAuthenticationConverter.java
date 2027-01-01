@@ -9,11 +9,12 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 
-import java.util.Collection;
-import java.util.Collections;
+import java.util.List;
 
 /**
- * Custom JWT converter to extract tenant, user, and role information.
+ * Reads the tenant and the roles from the token. Roles come only from groups, which
+ * an administrator assigns. A user may be able to change an attribute such as
+ * custom:role.
  */
 @Component
 public class HermesJwtAuthenticationConverter implements Converter<Jwt, AbstractAuthenticationToken> {
@@ -21,16 +22,14 @@ public class HermesJwtAuthenticationConverter implements Converter<Jwt, Abstract
     @Override
     public AbstractAuthenticationToken convert(Jwt jwt) {
         String tenantIdValue = jwt.getClaimAsString("custom:tenantId");
-        String userId = jwt.getSubject();
-        String role = jwt.getClaimAsString("custom:role");
-
         if (tenantIdValue != null) {
-            TenantContext.set(new TenantId(tenantIdValue), userId, role);
+            TenantContext.set(new TenantId(tenantIdValue), jwt.getSubject());
         }
 
-        Collection<GrantedAuthority> authorities = role != null 
-            ? Collections.singleton(new SimpleGrantedAuthority("ROLE_" + role)) 
-            : Collections.emptyList();
+        List<String> groups = jwt.getClaimAsStringList("cognito:groups");
+        List<GrantedAuthority> authorities = groups == null ? List.of() : groups.stream()
+                .<GrantedAuthority>map(group -> new SimpleGrantedAuthority("ROLE_" + group.toUpperCase()))
+                .toList();
 
         return new JwtAuthenticationToken(jwt, authorities);
     }

@@ -1,11 +1,12 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import {
+  extractedTextKey,
   extractAuthContext,
   enforceTenantIsolation,
   enforceRBAC,
-  AuthContext,
   TenantIsolationError,
   RBACError,
   UnauthenticatedError,
@@ -13,6 +14,9 @@ import {
 import { createLogger } from '@hermes/observability';
 
 const doc = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const s3 = new S3Client({});
+
+const PAGE_SIZE = 25;
 
 function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
   return {
@@ -23,20 +27,13 @@ function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
 }
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  let log = createLogger({ service: 'query-api' });
   const path = event.rawPath;
 
-  let auth: AuthContext;
   try {
-    auth = extractAuthContext(event);
-  } catch (err) {
-    if (!(err instanceof UnauthenticatedError)) throw err;
-    createLogger({ service: 'query-api' }).warn('request without a verified login refused', { path });
-    return json(401, { error: err.message });
-  }
+    const auth = extractAuthContext(event);
+    log = createLogger({ service: 'query-api', tenantId: auth.tenantId, userId: auth.userId });
 
-  const log = createLogger({ service: 'query-api', tenantId: auth.tenantId, userId: auth.userId });
-
-  try {
     // Enforce base read access (User, Admin, or Service role required)
     enforceRBAC(auth, 'User');
 
@@ -47,7 +44,32 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     log.info('processing query request', { path, roles: auth.roles, effectiveTenantId });
 
     // -----------------------------------------------------------------
-    // 1. GET /executions/{executionId}
+    // 0. GET /executions?before=<startedAt> (newest first)
+    // -----------------------------------------------------------------
+    if (path === '/executions') {
+      const before = event.queryStringParameters?.before;
+      const result = await doc.send(new QueryCommand({
+        TableName: process.env.EXECUTION_READ_MODEL_TABLE!,
+        IndexName: 'ByStartedAt',
+        KeyConditionExpression: before ? 'PK = :pk AND startedAt < :before' : 'PK = :pk',
+        ExpressionAttributeValues: {
+          ':pk': `TENANT#${effectiveTenantId}`,
+          ...(before && { ':before': before }),
+        },
+        ScanIndexForward: false,
+        Limit: PAGE_SIZE,
+      }));
+
+      const executions = result.Items ?? [];
+      return json(200, {
+        executions,
+        // Pass this as ?before= to get the next page.
+        ...(result.LastEvaluatedKey && { nextBefore: executions.at(-1)?.startedAt }),
+      });
+    }
+
+    // -----------------------------------------------------------------
+    // 1. GET /executions/{executionId} and /executions/{executionId}/text
     // -----------------------------------------------------------------
     if (path.startsWith('/executions/')) {
       const executionId = event.pathParameters?.executionId;
@@ -62,6 +84,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }));
 
       if (!result.Item) return json(404, { error: 'execution not found' });
+
+      if (path.endsWith('/text')) {
+        const text = await extractedText(effectiveTenantId, executionId);
+        if (text === undefined) return json(404, { error: 'no text has been extracted' });
+        return json(200, { executionId, text });
+      }
       return json(200, result.Item);
     }
 
@@ -163,6 +191,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     return json(404, { error: 'route not found' });
   } catch (err) {
+    if (err instanceof UnauthenticatedError) {
+      return json(401, { error: err.message });
+    }
+
     if (err instanceof TenantIsolationError || err instanceof RBACError) {
       log.warn('authorization check failed', { error: err.message });
       return json(403, { error: err.message });
@@ -170,5 +202,21 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     log.error('query failed', err);
     return json(500, { error: 'internal error' });
+  }
+}
+
+/** The text the ocr step wrote, or undefined if it has not run or was rolled back. */
+async function extractedText(tenantId: string, executionId: string): Promise<string | undefined> {
+  try {
+    const { Body } = await s3.send(
+      new GetObjectCommand({
+        Bucket: process.env.ARTIFACT_BUCKET!,
+        Key: extractedTextKey(tenantId, executionId),
+      }),
+    );
+    return await Body!.transformToString();
+  } catch (err) {
+    if ((err as Error).name === 'NoSuchKey') return undefined;
+    throw err;
   }
 }

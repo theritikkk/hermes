@@ -1,5 +1,7 @@
 # Hermes Java Build & Upgrade Investigation Report
 
+> Written during the upgrade to Java 25 in August 2026. It is kept as a record: both services compile and their tests pass today. The API for dead letters is now part of `command-api` instead of `admin-service`.
+
 This report analyzes the build topology, dependencies, compilation errors, and DTO/module wiring inconsistencies in the `hermes` repository following the Java 25 upgrade.
 
 ---

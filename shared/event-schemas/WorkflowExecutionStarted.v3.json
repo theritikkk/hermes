@@ -29,7 +29,11 @@
         "correlationGroupId": {
           "type": "string",
           "description": "Added in v3. Derived from correlationId prefix by upcaster."
-        }
+        },
+        "requestedBy":    { "type": "string", "description": "Cognito user id of the caller." },
+        "replayOf":       { "type": "string", "description": "Only on a replay: the execution it repeats." },
+        "replayFromStep": { "type": "string", "description": "Only on a replay: the first step that runs again." },
+        "replayReason":   { "type": "string" }
       },
       "additionalProperties": false
     }

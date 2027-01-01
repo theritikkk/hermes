@@ -14,6 +14,7 @@ locals {
     validate_worker_arn       = lookup(var.worker_arns, "validate", "${local.fn_prefix}-validate-worker")
     ocr_worker_arn            = lookup(var.worker_arns, "ocr", "${local.fn_prefix}-ocr-worker")
     classify_worker_arn       = lookup(var.worker_arns, "classify", "${local.fn_prefix}-classify-worker")
+    extract_worker_arn        = lookup(var.worker_arns, "extract", "${local.fn_prefix}-extract-worker")
     ner_worker_arn            = lookup(var.worker_arns, "ner", "${local.fn_prefix}-ner-worker")
     embed_worker_arn          = lookup(var.worker_arns, "embed", "${local.fn_prefix}-embed-worker")
     index_worker_arn          = lookup(var.worker_arns, "index", "${local.fn_prefix}-index-worker")

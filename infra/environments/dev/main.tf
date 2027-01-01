@@ -7,6 +7,12 @@ terraform {
 
 provider "aws" { region = var.aws_region }
 
+# CloudFront reads its WAF rules from us-east-1 only.
+provider "aws" {
+  alias  = "us_east_1"
+  region = "us-east-1"
+}
+
 variable "aws_region" {
   type    = string
   default = "ap-south-1"
@@ -26,7 +32,56 @@ variable "image_tag" {
 variable "enable_jwt_authorizer" {
   type        = bool
   default     = true
-  description = "Whether API Gateway checks a Cognito login on every route. When false, the Lambdas refuse every request with 401."
+  description = "Whether API Gateway checks the Cognito token. The Lambdas reject requests without one either way"
+}
+variable "enable_opensearch" {
+  type        = bool
+  default     = false
+  description = "Whether to create the OpenSearch domain and its projection. The domain is billed by the hour"
+}
+variable "enable_waf" {
+  type        = bool
+  default     = false
+  description = "Whether to put AWS WAF in front of the pages and the API. Its monthly charge is the largest fixed cost, so it is off while users are invited. Turn it on before public sign-up"
+}
+variable "alert_email" {
+  type        = string
+  default     = ""
+  description = "Address for alarms and spending alerts. Keep it in terraform.tfvars, which git ignores"
+}
+variable "monthly_budget_usd" {
+  type        = number
+  default     = 10
+  description = "Monthly AWS spending that triggers the alert mails"
+}
+variable "daily_upload_limit" {
+  type        = number
+  default     = 20
+  description = "Files one user may upload per UTC day"
+}
+variable "max_document_pages" {
+  type        = number
+  default     = 20
+  description = "Longest PDF that is processed. Textract charges per page"
+}
+variable "max_expense_pages" {
+  type        = number
+  default     = 5
+  description = "Longest scanned invoice or receipt whose fields are read. PDFs that contain their text are free and have no such limit"
+}
+variable "document_reader" {
+  type        = string
+  default     = "textract"
+  description = "What reads scans and photos: textract, or bedrock for a model. A PDF that contains its text needs neither"
+  validation {
+    condition     = contains(["textract", "bedrock"], var.document_reader)
+    error_message = "document_reader must be textract or bedrock."
+  }
+}
+variable "bedrock_model_id" {
+  type        = string
+  default     = "global.amazon.nova-2-lite-v1:0"
+  description = "Model or inference profile for document_reader = bedrock. A global profile can process documents outside of aws_region"
 }
 
 locals {
@@ -36,6 +91,78 @@ locals {
     Environment = var.environment
     ManagedBy   = "terraform"
   }
+
+  # Every domain event reaches the bus through the outbox.
+  event_sources = ["hermes.outbox-publisher", "hermes.outbox-republisher"]
+
+  execution_event_types = [
+    "WorkflowExecutionStarted",
+    "StepCompleted",
+    "StepFailed",
+    "WorkflowExecutionCompleted",
+    "WorkflowExecutionFailed",
+    "CompensationTriggered",
+    "CompensationCompleted",
+    "RetryScheduled",
+    "SnapshotCreated",
+    "WebhookDelivered",
+    "NotificationSent",
+    "ExecutionCancelled",
+    "ExecutionTimedOut",
+    "ExecutionRetried",
+    "DocumentReviewed",
+    "DeliveryRequested",
+    "DeliveryRecorded"
+  ]
+
+  reader_environment = {
+    DOCUMENT_READER  = var.document_reader
+    BEDROCK_MODEL_ID = var.bedrock_model_id
+  }
+  # An inference profile needs access to itself and to the model in every region it uses.
+  reader_statements = var.document_reader != "bedrock" ? [] : [
+    {
+      Effect = "Allow"
+      Action = "bedrock:InvokeModel"
+      Resource = [
+        "arn:aws:bedrock:*::foundation-model/${replace(var.bedrock_model_id, "/^(global|apac|us|eu|jp|in)\\./", "")}",
+        "arn:aws:bedrock:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:inference-profile/${var.bedrock_model_id}"
+      ]
+    }
+  ]
+
+  # Shared by the step workers: read the file, keep the output, record the step.
+  activity_worker_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem", "dynamodb:Query"]
+        Resource = module.event_store.table_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = ["${module.raw_bucket.bucket_arn}/*", "${module.artifact_bucket.bucket_arn}/*"]
+      },
+      {
+        # Without this, S3 answers "access denied" for a file that does not exist.
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = [module.raw_bucket.bucket_arn, module.artifact_bucket.bucket_arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "${module.artifact_bucket.bucket_arn}/artifacts/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = module.kms.key_arn
+      }
+    ]
+  })
 }
 
 data "aws_caller_identity" "current" {}
@@ -81,7 +208,15 @@ module "execution_read_model" {
   range_key   = "SK"
   kms_key_arn = module.kms.key_arn
   environment = var.environment
-  tags        = local.tags
+
+  # Newest first, for GET /executions. Only executions have startedAt.
+  gsi = [{
+    name            = "ByStartedAt"
+    hash_key        = "PK"
+    range_key       = "startedAt"
+    projection_type = "ALL"
+  }]
+  tags = local.tags
 }
 
 module "workflow_read_model" {
@@ -145,21 +280,41 @@ module "event_bus" {
 module "outbox_queue" {
   source                     = "../../modules/sqs-queue"
   name                       = "${local.prefix}-outbox"
-  visibility_timeout_seconds = 30
+  visibility_timeout_seconds = 180 # six times the publisher's timeout
   message_retention_seconds  = 86400
   receive_wait_time_seconds  = 20
-  max_receive_count          = 3
-  dlq_retention_seconds      = 604800
+  max_receive_count          = 5
+  dlq_retention_seconds      = 1209600
   kms_key_id                 = module.kms.key_id
-  allow_dynamodb_streams     = true
-  dynamodb_stream_arn        = module.event_store.stream_arn
   tags                       = local.tags
+
+  eventbridge_rule_arn_pattern = "arn:aws:events:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:rule/${module.event_bus.bus_name}/*"
+}
+
+module "outbox_pipe" {
+  source      = "../../modules/outbox-pipe"
+  name        = "${local.prefix}-outbox"
+  stream_arn  = module.event_store.stream_arn
+  queue_arn   = module.outbox_queue.queue_arn
+  dlq_arn     = module.outbox_queue.dlq_arn
+  kms_key_arn = module.kms.key_arn
+  tags        = local.tags
 }
 
 # S3 Raw Asset Bucket 
 module "raw_bucket" {
+  source         = "../../modules/s3-bucket"
+  name           = "${local.prefix}-raw-${data.aws_caller_identity.current.account_id}"
+  upload_origins = [module.web_app.url]
+  tags           = local.tags
+}
+
+# What the steps write, such as the extracted text. saga-compensator deletes it
+# again when an execution fails.
+module "artifact_bucket" {
   source = "../../modules/s3-bucket"
-  name   = "${local.prefix}-raw-${data.aws_caller_identity.current.account_id}"
+  name   = "${local.prefix}-artifacts-${data.aws_caller_identity.current.account_id}"
+  tags   = local.tags
 }
 
 # SNS Ops Alerts 
@@ -179,6 +334,7 @@ module "alarms" {
   dlq_alarms = {
     outbox = { queue_name = module.outbox_queue.dlq_name }
   }
+  outbox_queue_name = module.outbox_queue.queue_name
 
   dynamodb_table_names = {
     event_store          = module.event_store.table_name
@@ -188,68 +344,47 @@ module "alarms" {
   tags = local.tags
 }
 
-# Phase 10: AWS WAFv2 Web ACL for API Gateway Production Security 
-resource "aws_wafv2_web_acl" "api" {
-  name        = "${local.prefix}-api-waf"
-  description = "Rate limiting and common vulnerability protection rules for Hermes HTTP API"
-  scope       = "REGIONAL"
+# Spending alerts. AWS Budgets reports costs a few hours late, so this warns, it
+# does not stop anything.
+resource "aws_budgets_budget" "monthly" {
+  count = var.alert_email != "" ? 1 : 0
 
-  default_action {
-    allow {}
+  name         = "${local.prefix}-monthly"
+  budget_type  = "COST"
+  limit_amount = tostring(var.monthly_budget_usd)
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+
+  # Count usage that AWS credits pay for. Otherwise the budget stays at zero until
+  # the credits have run out.
+  cost_types {
+    include_credit = false
+    include_refund = false
   }
 
-  visibility_config {
-    cloudwatch_metrics_enabled = true
-    metric_name                = "${local.prefix}-waf"
-    sampled_requests_enabled   = true
-  }
-
-  rule {
-    name     = "RateLimitPerIP"
-    priority = 1
-
-    action {
-      block {}
+  dynamic "notification" {
+    for_each = {
+      half     = { threshold = 50, type = "ACTUAL" }
+      most     = { threshold = 80, type = "ACTUAL" }
+      forecast = { threshold = 100, type = "FORECASTED" }
     }
-
-    statement {
-      rate_based_statement {
-        limit              = 1000
-        aggregate_key_type = "IP"
-      }
-    }
-
-    visibility_config {
-      cloudwatch_metrics_enabled = true
-      metric_name                = "RateLimitPerIP"
-      sampled_requests_enabled   = true
+    content {
+      comparison_operator        = "GREATER_THAN"
+      threshold                  = notification.value.threshold
+      threshold_type             = "PERCENTAGE"
+      notification_type          = notification.value.type
+      subscriber_email_addresses = [var.alert_email]
     }
   }
-
-  rule {
-    name     = "AWSManagedRulesCommonRuleSet"
-    priority = 2
-
-    override_action {
-      none {}
-    }
-
-    statement {
-      managed_rule_group_statement {
-        name        = "AWSManagedRulesCommonRuleSet"
-        vendor_name = "AWS"
-      }
-    }
-
-    visibility_config {
-      cloudwatch_metrics_enabled = true
-      metric_name                = "AWSManagedRulesCommonRuleSet"
-      sampled_requests_enabled   = true
-    }
-  }
-
-  tags = local.tags
 }
+
+resource "aws_sns_topic_subscription" "ops_email" {
+  count     = var.alert_email != "" ? 1 : 0
+  topic_arn = module.ops_alerts.arn
+  protocol  = "email"
+  endpoint  = var.alert_email
+}
+
 resource "aws_cloudwatch_dashboard" "observability" {
   dashboard_name = "${local.prefix}-observability-dashboard"
 
@@ -263,8 +398,8 @@ resource "aws_cloudwatch_dashboard" "observability" {
         height = 6
         properties = {
           metrics = [
-            ["AWS/ApiGateway", "4RR", "ApiId", module.http_api.api_id, { stat = "Sum", label = "4xx Errors" }],
-            ["AWS/ApiGateway", "5RR", "ApiId", module.http_api.api_id, { stat = "Sum", label = "5xx Errors" }],
+            ["AWS/ApiGateway", "4xx", "ApiId", module.http_api.api_id, { stat = "Sum", label = "4xx Errors" }],
+            ["AWS/ApiGateway", "5xx", "ApiId", module.http_api.api_id, { stat = "Sum", label = "5xx Errors" }],
             ["AWS/ApiGateway", "Count", "ApiId", module.http_api.api_id, { stat = "Sum", label = "Total Requests" }]
           ]
           period = 300
@@ -316,11 +451,12 @@ resource "aws_cloudwatch_dashboard" "observability" {
         height = 6
         properties = {
           metrics = [
-            ["Hermes/Operations", "DLQMessageCount", { stat = "Sum", label = "DLQ Poison Messages" }],
+            ["Hermes/Operations", "DLQMessageCount", "queue", module.outbox_queue.dlq_name, { stat = "Sum", label = "DLQ Poison Messages" }],
             ["Hermes/Outbox", "RepublishedEventCount", { stat = "Sum", label = "Stale Outbox Republished" }],
             ["Hermes/Usage", "UsageEventProcessed", { stat = "Sum", label = "Usage Events Processed" }],
             ["Hermes/OpenSearch", "DocumentsIndexed", { stat = "Sum", label = "OpenSearch Indexed" }],
-            ["Hermes/Webhooks", "WebhookDelivered", { stat = "Sum", label = "Webhooks Delivered" }]
+            ["Hermes/Webhooks", "WebhookDelivered", { stat = "Sum", label = "Webhooks Delivered" }],
+            ["Hermes/Saga", "SagaStepCompensated", { stat = "Sum", label = "Steps Rolled Back" }]
           ]
           period = 300
           region = data.aws_region.current.name
@@ -360,8 +496,8 @@ module "outbox_publisher_lambda" {
   source        = "../../modules/lambda-function"
   function_name = "${local.prefix}-outbox-publisher"
   filename      = local.placeholder_zip
-  handler       = "dist/handler.handler"
-  runtime       = "nodejs20.x"
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
   timeout       = 30
   memory_size   = 256
   dlq_arn       = module.outbox_queue.dlq_arn
@@ -369,6 +505,8 @@ module "outbox_publisher_lambda" {
   enable_sqs_trigger = true
   sqs_trigger_arn    = module.outbox_queue.queue_arn
   sqs_batch_size     = 10
+
+  sqs_partial_batch_response = true
 
   environment_variables = {
     EVENT_STORE_TABLE = module.event_store.table_name
@@ -380,22 +518,14 @@ module "outbox_publisher_lambda" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect = "Allow"
-        Action = ["dynamodb:PutItem", "dynamodb:Query"]
-        Resource = [
-          module.event_store.table_arn,
-          "${module.event_store.table_arn}/index/*"
-        ]
+        Effect   = "Allow"
+        Action   = "dynamodb:UpdateItem"
+        Resource = module.event_store.table_arn
       },
       {
         Effect   = "Allow"
         Action   = "events:PutEvents"
-        Resource = "arn:aws:events:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:event-bus/${module.event_bus.bus_name}"
-      },
-      {
-        Effect   = "Allow"
-        Action   = "sqs:SendMessage"
-        Resource = module.outbox_queue.dlq_arn
+        Resource = module.event_bus.bus_arn
       },
       {
         Effect   = "Allow"
@@ -412,29 +542,15 @@ module "execution_projection_lambda" {
   source        = "../../modules/lambda-function"
   function_name = "${local.prefix}-execution-projection"
   filename      = local.placeholder_zip
-  handler       = "dist/handler.handler"
-  runtime       = "nodejs20.x"
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
   timeout       = 30
   memory_size   = 256
   dlq_arn       = module.outbox_queue.dlq_arn # reuse outbox DLQ for all workers in dev
 
   eventbridge_pattern = jsonencode({
-    source = ["hermes.command-api", "hermes.outbox-publisher", "hermes.outbox-republisher", { prefix = "hermes.activity." }]
-    "detail-type" = [
-      "AssetRegistered",
-      "WorkflowExecutionStarted",
-      "StepCompleted",
-      "StepFailed",
-      "WorkflowExecutionCompleted",
-      "WorkflowExecutionFailed",
-      "RetryScheduled",
-      "SnapshotCreated",
-      "WebhookDelivered",
-      "NotificationSent",
-      "ExecutionCancelled",
-      "ExecutionTimedOut",
-      "ExecutionRetried"
-    ]
+    source        = local.event_sources
+    "detail-type" = concat(["AssetRegistered"], local.execution_event_types)
   })
   event_bus_name = module.event_bus.bus_name
 
@@ -478,11 +594,23 @@ module "snapshot_trigger_lambda" {
   source        = "../../modules/lambda-function"
   function_name = "${local.prefix}-snapshot-trigger"
   filename      = local.placeholder_zip
-  handler       = "dist/handler.handler"
-  runtime       = "nodejs20.x"
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
   timeout       = 60
   memory_size   = 512
   dlq_arn       = module.outbox_queue.dlq_arn
+
+  enable_stream_trigger = true
+  stream_trigger_arn    = module.event_store.stream_arn
+  stream_filter_pattern = jsonencode({
+    eventName = ["INSERT"]
+    dynamodb = {
+      NewImage = {
+        itemType      = { S = ["EVENT"] }
+        aggregateType = { S = ["WorkflowExecution"] }
+      }
+    }
+  })
 
   environment_variables = {
     EVENT_STORE_TABLE  = module.event_store.table_name
@@ -495,7 +623,7 @@ module "snapshot_trigger_lambda" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:Query", "dynamodb:PutItem"]
+        Action   = ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:PutItem"]
         Resource = module.event_store.table_arn
       },
       {
@@ -513,8 +641,8 @@ module "dlq_handler_lambda" {
   source        = "../../modules/lambda-function"
   function_name = "${local.prefix}-dlq-handler"
   filename      = local.placeholder_zip
-  handler       = "dist/handler.handler"
-  runtime       = "nodejs20.x"
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
   timeout       = 30
   memory_size   = 128
   dlq_arn       = module.outbox_queue.dlq_arn # DLQ handler has no DLQ of its own (it consumes DLQs)
@@ -553,47 +681,27 @@ module "dlq_handler_lambda" {
   tags = local.tags
 }
 
-# Phase 1 Core: Activity Workers (validate / ocr / classify) 
-# Invoked directly by Step Functions Task states. Each one calls
-# runActivity() (shared/activity-runner), which writes StepCompleted/
-# StepFailed events straight to the event store and publishes them to
-# EventBridge on every invocation  this is not optional plumbing, so
-# these need the same event-store/event-bus wiring command-api has.
+# Activity workers (validate / ocr / classify / extract)
+# Step Functions Task states invoke them directly. Each one calls runActivity()
+# (shared/activity-runner), which writes StepCompleted or StepFailed to the event
+# store. The outbox publishes those events, so the workers never use EventBridge.
 module "validate_worker_lambda" {
   source        = "../../modules/lambda-function"
   function_name = "${local.prefix}-validate-worker"
   filename      = local.placeholder_zip
   handler       = "handler.handler"
-  runtime       = "nodejs20.x"
+  runtime       = "nodejs22.x"
   timeout       = 30
-  memory_size   = 256
+  memory_size   = 512
   dlq_arn       = module.outbox_queue.dlq_arn
   environment_variables = {
-    EVENT_STORE_TABLE = module.event_store.table_name
-    EVENT_BUS_NAME    = module.event_bus.bus_name
-    SERVICE_NAME      = "validate-worker"
+    EVENT_STORE_TABLE  = module.event_store.table_name
+    RAW_BUCKET         = module.raw_bucket.bucket_name
+    MAX_DOCUMENT_PAGES = tostring(var.max_document_pages)
+    SERVICE_NAME       = "validate-worker"
   }
-  policy_json = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:Query"]
-        Resource = [module.event_store.table_arn, "${module.event_store.table_arn}/index/*"]
-      },
-      {
-        Effect   = "Allow"
-        Action   = "events:PutEvents"
-        Resource = "arn:aws:events:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:event-bus/${module.event_bus.bus_name}"
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
-        Resource = module.kms.key_arn
-      }
-    ]
-  })
-  tags = local.tags
+  policy_json = local.activity_worker_policy
+  tags        = local.tags
 }
 
 module "ocr_worker_lambda" {
@@ -601,34 +709,30 @@ module "ocr_worker_lambda" {
   function_name = "${local.prefix}-ocr-worker"
   filename      = local.placeholder_zip
   handler       = "handler.handler"
-  runtime       = "nodejs20.x"
-  timeout       = 60
+  runtime       = "nodejs22.x"
+  timeout       = 180 # waits for Textract to finish a PDF
   memory_size   = 512
   dlq_arn       = module.outbox_queue.dlq_arn
-  environment_variables = {
+  environment_variables = merge(local.reader_environment, {
     EVENT_STORE_TABLE = module.event_store.table_name
-    EVENT_BUS_NAME    = module.event_bus.bus_name
+    RAW_BUCKET        = module.raw_bucket.bucket_name
+    ARTIFACT_BUCKET   = module.artifact_bucket.bucket_name
     SERVICE_NAME      = "ocr-worker"
-  }
+  })
   policy_json = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat(jsondecode(local.activity_worker_policy).Statement, local.reader_statements, [
       {
-        Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:Query"]
-        Resource = [module.event_store.table_arn, "${module.event_store.table_arn}/index/*"]
-      },
-      {
-        Effect   = "Allow"
-        Action   = "events:PutEvents"
-        Resource = "arn:aws:events:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:event-bus/${module.event_bus.bus_name}"
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
-        Resource = module.kms.key_arn
+        # Textract has no resource-level permissions.
+        Effect = "Allow"
+        Action = [
+          "textract:DetectDocumentText",
+          "textract:StartDocumentTextDetection",
+          "textract:GetDocumentTextDetection"
+        ]
+        Resource = "*"
       }
-    ]
+    ])
   })
   tags = local.tags
 }
@@ -638,27 +742,95 @@ module "classify_worker_lambda" {
   function_name = "${local.prefix}-classify-worker"
   filename      = local.placeholder_zip
   handler       = "handler.handler"
-  runtime       = "nodejs20.x"
+  runtime       = "nodejs22.x"
   timeout       = 30
   memory_size   = 256
   dlq_arn       = module.outbox_queue.dlq_arn
   environment_variables = {
     EVENT_STORE_TABLE = module.event_store.table_name
-    EVENT_BUS_NAME    = module.event_bus.bus_name
+    ARTIFACT_BUCKET   = module.artifact_bucket.bucket_name
     SERVICE_NAME      = "classify-worker"
   }
+  policy_json = local.activity_worker_policy
+  tags        = local.tags
+}
+
+module "extract_worker_lambda" {
+  source        = "../../modules/lambda-function"
+  function_name = "${local.prefix}-extract-worker"
+  filename      = local.placeholder_zip
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
+  timeout       = 180 # waits for Textract to finish a PDF
+  memory_size   = 512
+  dlq_arn       = module.outbox_queue.dlq_arn
+  environment_variables = merge(local.reader_environment, {
+    EVENT_STORE_TABLE = module.event_store.table_name
+    RAW_BUCKET        = module.raw_bucket.bucket_name
+    ARTIFACT_BUCKET   = module.artifact_bucket.bucket_name
+    MAX_EXPENSE_PAGES = tostring(var.max_expense_pages)
+    SERVICE_NAME      = "extract-worker"
+  })
+  policy_json = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(jsondecode(local.activity_worker_policy).Statement, local.reader_statements, [
+      {
+        # Textract has no resource-level permissions.
+        Effect = "Allow"
+        Action = [
+          "textract:AnalyzeExpense",
+          "textract:StartExpenseAnalysis",
+          "textract:GetExpenseAnalysis"
+        ]
+        Resource = "*"
+      }
+    ])
+  })
+  tags = local.tags
+}
+
+# Rolls back a failed execution (ADR-019). Step Functions calls it when a step has
+# used up its retries, then EventBridge once per CompensationTriggered event.
+module "saga_compensator_lambda" {
+  source        = "../../modules/lambda-function"
+  function_name = "${local.prefix}-saga-compensator"
+  filename      = local.placeholder_zip
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
+  timeout       = 60
+  memory_size   = 256
+  dlq_arn       = module.outbox_queue.dlq_arn
+
+  eventbridge_pattern = jsonencode({
+    source        = local.event_sources
+    "detail-type" = ["CompensationTriggered"]
+  })
+  event_bus_name = module.event_bus.bus_name
+
+  environment_variables = {
+    EVENT_STORE_TABLE = module.event_store.table_name
+    ARTIFACT_BUCKET   = module.artifact_bucket.bucket_name
+    SERVICE_NAME      = "saga-compensator"
+  }
+
   policy_json = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:Query"]
-        Resource = [module.event_store.table_arn, "${module.event_store.table_arn}/index/*"]
+        Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem", "dynamodb:Query"]
+        Resource = module.event_store.table_arn
+      },
+      {
+        Effect    = "Allow"
+        Action    = "s3:ListBucket"
+        Resource  = module.artifact_bucket.bucket_arn
+        Condition = { StringLike = { "s3:prefix" = "artifacts/*" } }
       },
       {
         Effect   = "Allow"
-        Action   = "events:PutEvents"
-        Resource = "arn:aws:events:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:event-bus/${module.event_bus.bus_name}"
+        Action   = "s3:DeleteObject"
+        Resource = "${module.artifact_bucket.bucket_arn}/artifacts/*"
       },
       {
         Effect   = "Allow"
@@ -667,6 +839,7 @@ module "classify_worker_lambda" {
       }
     ]
   })
+
   tags = local.tags
 }
 
@@ -681,6 +854,8 @@ module "sfn_exec_role" {
     module.validate_worker_lambda.function_arn,
     module.ocr_worker_lambda.function_arn,
     module.classify_worker_lambda.function_arn,
+    module.extract_worker_lambda.function_arn,
+    module.saga_compensator_lambda.function_arn,
   ]
   tags = local.tags
 }
@@ -691,61 +866,67 @@ module "command_api_lambda" {
   function_name = "${local.prefix}-command-api"
   filename      = local.placeholder_zip
   handler       = "handler.handler"
-  runtime       = "nodejs20.x"
+  runtime       = "nodejs22.x"
   timeout       = 30
   memory_size   = 256
   dlq_arn       = module.outbox_queue.dlq_arn
 
-  # No WORKFLOW_STATE_MACHINE_ARN / states:StartExecution here on purpose.
-  # shared/command-handlers explicitly documents that orchestration kickoff
-  # happens via the EventBridge -> Step Functions native target
-  # (module.eventbridge_sfn_target below), not a direct call from
-  # command-api. The committed dist/handler.js has a leftover
-  # startWorkflowExecution code path from an older design, but the current
-  # command-handlers source never invokes it (it's not even in the
-  # CommandHandlerDeps interface anymore)  giving this function
-  # states:StartExecution would grant a permission nothing actually uses.
+  # No states:StartExecution here on purpose. Commands only append to the event
+  # store. The outbox publishes WorkflowExecutionStarted and EventBridge starts the
+  # state machine (module.eventbridge_sfn_target). The queue and the bus are only
+  # for POST /dlq/{messageId}/redrive.
   environment_variables = {
-    EVENT_STORE_TABLE = module.event_store.table_name
-    EVENT_BUS_NAME    = module.event_bus.bus_name
-    SERVICE_NAME      = "command-api"
+    EVENT_STORE_TABLE  = module.event_store.table_name
+    RAW_BUCKET         = module.raw_bucket.bucket_name
+    ARTIFACT_BUCKET    = module.artifact_bucket.bucket_name
+    DAILY_UPLOAD_LIMIT = tostring(var.daily_upload_limit)
+    DLQ_NAME           = module.outbox_queue.dlq_name
+    OUTBOX_QUEUE_URL   = module.outbox_queue.queue_url
+    EVENT_BUS_NAME     = module.event_bus.bus_name
+    SERVICE_NAME       = "command-api"
   }
 
   policy_json = jsonencode({
     Version = "2012-10-17"
-
     Statement = [
-
-      {
-        Effect = "Allow"
-        Action = [
-          "dynamodb:PutItem",
-          "dynamodb:Query"
-        ]
-        Resource = [
-          module.event_store.table_arn,
-          "${module.event_store.table_arn}/index/*"
-        ]
-      },
-
       {
         Effect   = "Allow"
-        Action   = "events:PutEvents"
-        Resource = "arn:aws:events:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:event-bus/${module.event_bus.bus_name}"
+        Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem", "dynamodb:Query"]
+        Resource = module.event_store.table_arn
       },
-
+      {
+        # A presigned upload acts with the permissions of the function that signed it.
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "${module.raw_bucket.bucket_arn}/uploads/*"
+      },
+      {
+        # A replay copies the files of the steps that it does not run again.
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = "${module.artifact_bucket.bucket_arn}/artifacts/*"
+      },
+      {
+        Effect    = "Allow"
+        Action    = "s3:ListBucket"
+        Resource  = module.artifact_bucket.bucket_arn
+        Condition = { StringLike = { "s3:prefix" = "artifacts/*" } }
+      },
       {
         Effect   = "Allow"
         Action   = "sqs:SendMessage"
-        Resource = module.outbox_queue.dlq_arn
+        Resource = module.outbox_queue.queue_arn
       },
-
+      {
+        Effect   = "Allow"
+        Action   = "events:PutEvents"
+        Resource = module.event_bus.bus_arn
+      },
       {
         Effect   = "Allow"
         Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
         Resource = module.kms.key_arn
       }
-
     ]
   })
 
@@ -757,7 +938,7 @@ module "query_api_lambda" {
   function_name = "${local.prefix}-query-api"
   filename      = local.placeholder_zip
   handler       = "handler.handler"
-  runtime       = "nodejs20.x"
+  runtime       = "nodejs22.x"
   timeout       = 30
   memory_size   = 256
   dlq_arn       = module.outbox_queue.dlq_arn
@@ -769,6 +950,7 @@ module "query_api_lambda" {
     TENANT_READ_MODEL_TABLE    = module.tenant_read_model.table_name
     METRICS_READ_MODEL_TABLE   = module.metrics_read_model.table_name
     AUDIT_READ_MODEL_TABLE     = module.audit_read_model.table_name
+    ARTIFACT_BUCKET            = module.artifact_bucket.bucket_name
     SERVICE_NAME               = "query-api"
   }
 
@@ -785,12 +967,23 @@ module "query_api_lambda" {
           module.tenant_read_model.table_arn,
           module.metrics_read_model.table_arn,
           module.audit_read_model.table_arn,
-          "${module.audit_read_model.table_arn}/index/*"
+          "${module.execution_read_model.table_arn}/index/*"
         ]
       },
       {
         Effect   = "Allow"
-        Action   = ["kms:Decrypt"]
+        Action   = "s3:GetObject"
+        Resource = "${module.artifact_bucket.bucket_arn}/artifacts/*"
+      },
+      {
+        # Without this, S3 answers "access denied" for a file that does not exist.
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = module.artifact_bucket.bucket_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
         Resource = module.kms.key_arn
       }
     ]
@@ -800,8 +993,8 @@ module "query_api_lambda" {
 }
 
 # Phase 1 Core: HTTP API Gateway 
-# Every route needs a Cognito ID token (see "Getting a token" in DEVELOPMENT.md).
-# command-api and query-api trust only the claims this authorizer has verified.
+# Every route needs a Cognito ID token. Its custom:tenantId claim decides whose
+# data the caller sees.
 module "http_api" {
   source                = "../../modules/http-api"
   name                  = "${local.prefix}-api"
@@ -810,9 +1003,23 @@ module "http_api" {
   cognito_client_ids    = [module.cognito.client_id]
 
   routes = {
-    "POST /assets"                    = module.command_api_lambda.function_arn
-    "POST /step-results"              = module.command_api_lambda.function_arn
-    "GET /executions/{executionId}"   = module.query_api_lambda.function_arn
+    "POST /uploads"                 = module.command_api_lambda.function_arn
+    "POST /assets"                  = module.command_api_lambda.function_arn
+    "POST /step-results"            = module.command_api_lambda.function_arn
+    "GET /executions"               = module.query_api_lambda.function_arn
+    "GET /executions/{executionId}" = module.query_api_lambda.function_arn
+
+    "GET /executions/{executionId}/text"    = module.query_api_lambda.function_arn
+    "POST /executions/{executionId}/replay" = module.command_api_lambda.function_arn
+
+    "POST /executions/{executionId}/review"     = module.command_api_lambda.function_arn
+    "POST /executions/{executionId}/deliveries" = module.command_api_lambda.function_arn
+
+    # Only for users in the Admin group
+    "GET /dlq"                      = module.command_api_lambda.function_arn
+    "POST /dlq/{messageId}/redrive" = module.command_api_lambda.function_arn
+    "DELETE /dlq/{messageId}"       = module.command_api_lambda.function_arn
+
     "GET /assets/{assetId}"           = module.query_api_lambda.function_arn
     "GET /workflows/{workflowName}"   = module.query_api_lambda.function_arn
     "GET /tenants/{tenantId}"         = module.query_api_lambda.function_arn
@@ -824,11 +1031,10 @@ module "http_api" {
 }
 
 # Phase 1 Core: EventBridge  Step Functions (native target) 
-# AssetRegistered/RegisterAsset commands cause command-api to call
-# states:StartExecution directly today (see WORKFLOW_STATE_MACHINE_ARN
-# above)  that's the synchronous path the smoke test exercises. This
-# EventBridge rule is the async fan-out path for anything else that wants
-# to react to WorkflowExecutionStarted without command-api knowing about it.
+# This rule is the only thing that starts a workflow. command-api stores
+# WorkflowExecutionStarted, the outbox publishes it, and EventBridge starts the
+# state machine. If the event is delivered twice, a second state machine starts,
+# and runActivity() returns the recorded output of every step already done.
 module "eventbridge_sfn_role" {
   source = "../../modules/eventbridge-sfn-role"
   name   = "${local.prefix}-eventbridge-sfn-role"
@@ -841,6 +1047,7 @@ module "eventbridge_sfn_target" {
   source            = "../../modules/eventbridge-sfn-target"
   rule_name         = "${local.prefix}-workflow-execution-started"
   event_bus_name    = module.event_bus.bus_name
+  source_filter     = local.event_sources
   detail_type       = "WorkflowExecutionStarted"
   state_machine_arn = module.workflow_registry.workflow_arns["document-pipeline-v1"]
   role_arn          = module.eventbridge_sfn_role.role_arn
@@ -866,6 +1073,7 @@ module "replay_checkpoints_bucket" {
 
 # Phase 2: OpenSearch Search Index 
 module "opensearch" {
+  count       = var.enable_opensearch ? 1 : 0
   source      = "../../modules/opensearch"
   domain_name = "${local.prefix}-search"
   kms_key_arn = module.kms.key_arn
@@ -874,38 +1082,42 @@ module "opensearch" {
 
 # Phase 2: OpenSearch Projection Lambda 
 module "opensearch_projection_lambda" {
+  count         = var.enable_opensearch ? 1 : 0
   source        = "../../modules/lambda-function"
   function_name = "${local.prefix}-opensearch-projection"
   filename      = local.placeholder_zip
-  handler       = "dist/handler.handler"
-  runtime       = "nodejs20.x"
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
   timeout       = 30
   memory_size   = 256
   dlq_arn       = module.outbox_queue.dlq_arn
 
   eventbridge_pattern = jsonencode({
-    source = ["hermes.command-api", "hermes.outbox-publisher", "hermes.outbox-republisher", { prefix = "hermes.activity." }]
-    "detail-type" = [
-      "WorkflowExecutionStarted",
-      "StepCompleted",
-      "StepFailed",
-      "WorkflowExecutionCompleted",
-      "WorkflowExecutionFailed",
-      "RetryScheduled",
-      "SnapshotCreated",
-      "WebhookDelivered",
-      "NotificationSent",
-      "ExecutionCancelled",
-      "ExecutionTimedOut",
-      "ExecutionRetried"
-    ]
+    source        = local.event_sources
+    "detail-type" = local.execution_event_types
   })
   event_bus_name = module.event_bus.bus_name
 
   environment_variables = {
-    OPENSEARCH_ENDPOINT = module.opensearch.domain_endpoint
+    OPENSEARCH_ENDPOINT = module.opensearch[0].domain_endpoint
     SERVICE_NAME        = "opensearch-projection"
   }
+
+  policy_json = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["es:ESHttpPost", "es:ESHttpPut"]
+        Resource = "${module.opensearch[0].domain_arn}/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = module.kms.key_arn
+      }
+    ]
+  })
 
   tags = local.tags
 }
@@ -915,28 +1127,15 @@ module "usage_projection_lambda" {
   source        = "../../modules/lambda-function"
   function_name = "${local.prefix}-usage-projection"
   filename      = local.placeholder_zip
-  handler       = "dist/handler.handler"
-  runtime       = "nodejs20.x"
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
   timeout       = 30
   memory_size   = 256
   dlq_arn       = module.outbox_queue.dlq_arn
 
   eventbridge_pattern = jsonencode({
-    source = ["hermes.command-api", "hermes.outbox-publisher", "hermes.outbox-republisher", { prefix = "hermes.activity." }]
-    "detail-type" = [
-      "WorkflowExecutionStarted",
-      "StepCompleted",
-      "StepFailed",
-      "WorkflowExecutionCompleted",
-      "WorkflowExecutionFailed",
-      "RetryScheduled",
-      "SnapshotCreated",
-      "WebhookDelivered",
-      "NotificationSent",
-      "ExecutionCancelled",
-      "ExecutionTimedOut",
-      "ExecutionRetried"
-    ]
+    source        = local.event_sources
+    "detail-type" = local.execution_event_types
   })
   event_bus_name = module.event_bus.bus_name
 
@@ -950,7 +1149,7 @@ module "usage_projection_lambda" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:UpdateItem"]
+        Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem"]
         Resource = module.execution_read_model.table_arn
       },
       {
@@ -969,17 +1168,18 @@ module "webhook_dispatcher_lambda" {
   source        = "../../modules/lambda-function"
   function_name = "${local.prefix}-webhook-dispatcher"
   filename      = local.placeholder_zip
-  handler       = "dist/handler.handler"
-  runtime       = "nodejs20.x"
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
   timeout       = 30
   memory_size   = 256
   dlq_arn       = module.outbox_queue.dlq_arn
 
   eventbridge_pattern = jsonencode({
-    source = ["hermes.command-api"]
+    source = local.event_sources
     "detail-type" = [
       "WorkflowExecutionCompleted",
-      "WorkflowExecutionFailed"
+      "WorkflowExecutionFailed",
+      "DocumentReviewed"
     ]
   })
   event_bus_name = module.event_bus.bus_name
@@ -996,6 +1196,62 @@ module "webhook_dispatcher_lambda" {
         Effect   = "Allow"
         Action   = ["ssm:GetParameter"]
         Resource = "arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:parameter/hermes/${var.environment}/tenants/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = module.kms.key_arn
+      }
+    ]
+  })
+
+  tags = local.tags
+}
+
+# Adds approved invoices to the tenant's Google Sheet. Does nothing for a tenant
+# without one: the two SSM parameters are set by hand (RUNBOOK.md).
+module "sheets_connector_lambda" {
+  source        = "../../modules/lambda-function"
+  function_name = "${local.prefix}-sheets-connector"
+  filename      = local.placeholder_zip
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
+  timeout       = 60
+  memory_size   = 256
+  dlq_arn       = module.outbox_queue.dlq_arn
+
+  eventbridge_pattern = jsonencode({
+    source        = local.event_sources
+    "detail-type" = ["DeliveryRequested"]
+  })
+  event_bus_name = module.event_bus.bus_name
+
+  environment_variables = {
+    ENVIRONMENT       = var.environment
+    EVENT_STORE_TABLE = module.event_store.table_name
+    SERVICE_NAME      = "sheets-connector"
+  }
+
+  policy_json = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = "ssm:GetParameter"
+        Resource = [
+          "arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:parameter/hermes/${var.environment}/googleServiceAccount",
+          "arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:parameter/hermes/${var.environment}/tenants/*"
+        ]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:GetItem", "dynamodb:Query"]
+        Resource = module.event_store.table_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = module.kms.key_arn
       }
     ]
   })
@@ -1008,11 +1264,14 @@ module "outbox_republisher_lambda" {
   source        = "../../modules/lambda-function"
   function_name = "${local.prefix}-outbox-republisher"
   filename      = local.placeholder_zip
-  handler       = "dist/handler.handler"
-  runtime       = "nodejs20.x"
+  handler       = "handler.handler"
+  runtime       = "nodejs22.x"
   timeout       = 60
   memory_size   = 256
   dlq_arn       = module.outbox_queue.dlq_arn
+
+  # Publishes what the pipe or outbox-publisher missed.
+  schedule_expression = "rate(5 minutes)"
 
   environment_variables = {
     EVENT_STORE_TABLE       = module.event_store.table_name
@@ -1032,7 +1291,7 @@ module "outbox_republisher_lambda" {
       {
         Effect   = "Allow"
         Action   = "events:PutEvents"
-        Resource = "arn:aws:events:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:event-bus/${module.event_bus.bus_name}"
+        Resource = module.event_bus.bus_arn
       },
       {
         Effect   = "Allow"
@@ -1046,11 +1305,9 @@ module "outbox_republisher_lambda" {
 }
 
 # Phase 4: Step Functions Workflow Registry Module 
-# Only document-pipeline-v1's three states have real worker ARNs wired below
-# (validate/ocr/classify  Phase 1 scope). document-pipeline-v2,
-# approval-flow-v1, and batch-etl-v1 still fall back to the module's dummy
-# placeholder ARNs because those workers (ner/embed/index/etc.) don't exist
-# yet  those three state machines will deploy but are not functional.
+# Only document-pipeline-v1 has all its workers. document-pipeline-v2,
+# approval-flow-v1 and batch-etl-v1 name workers that do not exist yet
+# (ner/embed/index/etc.), so those state machines deploy but cannot run.
 module "workflow_registry" {
   source         = "../../modules/workflow-registry"
   environment    = var.environment
@@ -1061,7 +1318,34 @@ module "workflow_registry" {
     validate = module.validate_worker_lambda.function_arn
     ocr      = module.ocr_worker_lambda.function_arn
     classify = module.classify_worker_lambda.function_arn
+    extract  = module.extract_worker_lambda.function_arn
+
+    compensator = module.saga_compensator_lambda.function_arn
   }
+}
+
+# Pages for the people who use Hermes, and the public address of the API
+module "web_app" {
+  source    = "../../modules/web-app"
+  providers = { aws = aws, aws.us_east_1 = aws.us_east_1 }
+
+  name           = "${local.prefix}-web"
+  bucket_name    = "${local.prefix}-web-${data.aws_caller_identity.current.account_id}"
+  source_dir     = "${path.module}/../../../web/app"
+  api_invoke_url = module.http_api.invoke_url
+  enable_waf     = var.enable_waf
+
+  client_config = {
+    apiUrl          = "/api"
+    cognitoUrl      = "https://cognito-idp.${data.aws_region.current.name}.amazonaws.com/"
+    cognitoClientId = module.cognito.client_id
+  }
+  connect_origins = [
+    "https://cognito-idp.${data.aws_region.current.name}.amazonaws.com",
+    "https://${module.raw_bucket.bucket_name}.s3.${data.aws_region.current.name}.amazonaws.com"
+  ]
+
+  tags = local.tags
 }
 
 # Additional Outputs 
@@ -1070,7 +1354,9 @@ output "cognito_client_id" { value = module.cognito.client_id }
 output "cognito_issuer_url" { value = module.cognito.issuer_url }
 output "replay_checkpoints_bucket" { value = module.replay_checkpoints_bucket.bucket_name }
 # output "postgres_endpoint"         { value = module.postgres.endpoint }
-output "opensearch_endpoint" { value = module.opensearch.domain_endpoint }
+output "opensearch_endpoint" { value = one(module.opensearch[*].domain_endpoint) }
+output "web_url" { value = module.web_app.url }
+output "artifact_bucket_name" { value = module.artifact_bucket.bucket_name }
 output "workflow_arns" { value = module.workflow_registry.workflow_arns }
 output "api_invoke_url" { value = module.http_api.invoke_url }
 output "command_api_function_name" { value = module.command_api_lambda.function_name }
@@ -1078,4 +1364,5 @@ output "query_api_function_name" { value = module.query_api_lambda.function_name
 output "validate_worker_function_name" { value = module.validate_worker_lambda.function_name }
 output "ocr_worker_function_name" { value = module.ocr_worker_lambda.function_name }
 output "classify_worker_function_name" { value = module.classify_worker_lambda.function_name }
+output "extract_worker_function_name" { value = module.extract_worker_lambda.function_name }
 

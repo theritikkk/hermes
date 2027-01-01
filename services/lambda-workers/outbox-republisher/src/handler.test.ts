@@ -74,6 +74,22 @@ describe('outbox-republisher handler', () => {
     assert.equal(detail.eventId, 'e1');
   });
 
+  test('keeps scanning when a page has no matches', async () => {
+    let page = 0;
+    mockDbSend.mock.mockImplementation(async (command: any) => {
+      if (command.constructor.name !== 'ScanCommand') return {};
+      page++;
+      if (page < 3) return { Items: [], LastEvaluatedKey: { PK: `p${page}`, SK: 's' } };
+      assert.deepEqual(command.input.ExclusiveStartKey, { PK: 'p2', SK: 's' });
+      return { Items: [{ PK: 'pk1', SK: 'sk1', eventId: 'found' }] };
+    });
+
+    await handler({} as any);
+
+    assert.equal(page, 3);
+    assert.equal(mockEbSend.mock.calls.length, 1);
+  });
+
   test('updates DynamoDB outboxStatus', async () => {
     mockDbSend.mock.mockImplementation(async (command: any) => {
       if (command.constructor.name === 'ScanCommand') {

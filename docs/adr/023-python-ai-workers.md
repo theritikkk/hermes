@@ -20,3 +20,7 @@ The remaining Python workers (`embed_worker`, `ner_worker`, `ai_gateway`) addres
 
 - ADR-013: Node.js/TypeScript Lambda Runtime
 - `services/activity-workers/`  canonical OCR and classify implementations
+
+## Update, December 2026
+
+The stubs mentioned above are gone. The TypeScript `ocr-worker` reads documents with Amazon Textract, `extract-worker` reads the fields of invoices and receipts, and `classify-worker` uses keyword rules. `services/ai-workers` holds Python reference workers for embeddings and entity recognition and a small gateway in front of them. They are tested with replaced ML libraries and are not deployed.

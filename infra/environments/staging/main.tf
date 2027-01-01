@@ -86,14 +86,12 @@ module "event_bus" {
 module "outbox_queue" {
   source                     = "../../modules/sqs-queue"
   name                       = "${local.prefix}-outbox"
-  visibility_timeout_seconds = 30
+  visibility_timeout_seconds = 180
   message_retention_seconds  = 86400
   receive_wait_time_seconds  = 20
-  max_receive_count          = 3
-  dlq_retention_seconds      = 604800
+  max_receive_count          = 5
+  dlq_retention_seconds      = 1209600
   kms_key_id                 = module.kms.key_id
-  allow_dynamodb_streams     = true
-  dynamodb_stream_arn        = module.event_store.stream_arn
   tags                       = local.tags
 }
 

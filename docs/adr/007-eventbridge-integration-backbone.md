@@ -10,22 +10,22 @@ After events append to the store, multiple consumers react: Step Functions (star
 
 ## Decision
 
-Use a **single EventBridge bus** (`hermes-events`) for integration events:
+Use a **single EventBridge bus** (`hermes-dev-events`) for integration events:
 
-- Command handlers publish after successful append (see ADR-012 outbox).
+- Events reach the bus only through the outbox (ADR-012, ADR-016).
 - Rules route by `detail-type` (e.g., `WorkflowExecutionStarted`, `StepCompleted`).
 - **`WorkflowExecutionStarted`  Step Functions** is a native EventBridge target (IAM role + input transformer), not a Lambda intermediary.
 - **`StepCompleted` / terminal events  projection Lambdas** via separate rules.
 - Event schemas registered in `shared/event-schemas/` and validated in CI.
 
-**SNS removed**  EventBridge supports fan-out to multiple targets with filtering.
+**SNS is not used between services**: EventBridge fans out to several targets with filters. It remains only for alarm mails.
 
 ## Consequences
 
 **Positive**
 
 - Decoupled consumers; add projection without changing command handler.
-- Schema registry discipline from day one.
+- Schemas in the repository, checked by contract tests.
 - Built-in archive/replay to debug consumer issues.
 
 **Negative**

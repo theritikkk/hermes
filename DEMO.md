@@ -7,45 +7,43 @@ This script provides a structured guide for presenting a live demonstration of H
 ## Walkthrough Timeline & Checklist
 
 ### 1. Project Overview (0:00 - 1:30)
-- **Elevator Pitch**: "Hermes is a production-inspired serverless workflow orchestration platform built natively on AWS. It handles multi-step document pipelines, ETL tasks, and approval flows using Event Sourcing, CQRS, the Transactional Outbox pattern, and AWS Step Functions."
-- **Key Problem Solved**: Eliminates dual-write data loss risks between databases and message brokers while providing $O(1)$ query speeds and complete audit trails.
+- **Elevator Pitch**: "Hermes turns documents into data on AWS. You upload an invoice, and it reads the text, recognises the type and extracts the fields. Underneath it is an event-sourced workflow platform with CQRS, a transactional outbox and Step Functions, and it costs almost nothing while nobody uses it."
+- **Key Problem Solved**: No event is lost between the database and the message bus, every step of every document can be explained afterwards, and a failed document can be tried again with one click.
 
 ### 2. Architecture & Design Patterns (1:30 - 3:30)
 - Show [`ARCHITECTURE.md`](ARCHITECTURE.md) request flow diagram.
 - Explain the **Transactional Outbox Pattern**:
-  - `command-api` appends aggregate state and outbox events to DynamoDB in a single atomic transaction (`TransactWriteItems`).
-  - SQS stream buffer triggers `outbox-publisher` to deliver events to EventBridge with guaranteed at-least-once semantics.
-- Explain **CQRS**: Command side appends events; Query side reads exclusively from DynamoDB projections (`execution-read-model`) and OpenSearch.
+  - `command-api` writes all events of a command in one transaction (`TransactWriteItems`). Every event is its own outbox entry.
+  - The table's stream feeds an EventBridge Pipe, an SQS queue and `outbox-publisher`, which delivers the events to EventBridge at least once.
+- Explain **CQRS**: Command side appends events; Query side reads exclusively from DynamoDB projections (`execution-read-model`).
 
 ### 3. Infrastructure & Terraform Deployment (3:30 - 5:00)
 - Demonstrate `infra/environments/dev/main.tf` modular structure.
-- Point out KMS Customer Key rotation (`enable_key_rotation = true`), S3 Glacier lifecycle rules, and AWS WAFv2 Web ACL (`RateLimitPerIP`).
+- Point out the KMS key with yearly rotation, the S3 lifecycle rules, the spending alert, and the options that are off by default because they have a fixed price (`enable_waf`, `enable_opensearch`).
 
-### 4. Live Command Execution: `POST /assets` (5:00 - 6:30)
-- Before the demo, put a token for `tenant-alpha` in `AUTH_TOKEN` ([Getting a token](DEVELOPMENT.md#getting-a-token)).
-- Execute `POST /assets` command via `curl` or `./scripts/dev.sh`:
+### 4. Upload a Document (5:00 - 6:30)
+- Open the web page (`terraform output -raw web_url`), sign in, and drop an invoice on it.
+- The same from the command line:
   ```bash
-  curl -i -X POST "https://tuyyhzi8w7.execute-api.ap-south-1.amazonaws.com/assets" \
-    -H "Content-Type: application/json" \
-    -H "Authorization: Bearer $AUTH_TOKEN" \
-    -d '{"s3Key":"invoice-2026.pdf","workflowName":"document-pipeline-v1"}'
+  export BASE_URL=$(cd infra/environments/dev && terraform output -raw api_invoke_url)
+  export AUTH_TOKEN=$(./scripts/get-token.sh)
+  npx tsx shared/sdk/typescript/src/cli.ts document process invoice.pdf
   ```
-- Demonstrate **Tenant Isolation & RBAC**:
-  - Show a `tenant-alpha` token with body `tenantId: tenant-beta` triggering HTTP 403 `TenantIsolationError`.
-  - Show the same call without a token triggering HTTP 401.
+- Demonstrate **authentication and tenant isolation**:
+  ```bash
+  curl -i "${BASE_URL%/}/executions"                                  # 401 without a token
+  curl -i -X POST "${BASE_URL%/}/assets" -H "Authorization: Bearer $AUTH_TOKEN" \
+    -d '{"s3Key":"x.pdf","tenantId":"tenant-beta"}'                   # 403 TenantIsolationError
+  ```
 
 ### 5. EventBridge & Step Functions Orchestration (6:30 - 8:30)
-- Show EventBridge bus `hermes-dev-events` routing `WorkflowExecutionStarted` to Step Functions state machine `document-pipeline-v1`.
-- Walk through state machine execution graph in AWS Console / CLI:
-  - `validate-worker` → `ocr-worker` → `classify-worker`.
+- Show EventBridge bus `hermes-dev-events` routing `WorkflowExecutionStarted` to the state machine `document-pipeline-v1`.
+- Walk through the execution graph in the AWS Console: `validate` → `ocr` → `classify` → `extract`.
+- Upload a damaged file (a text file renamed to `.pdf`) and show that it fails at once with a readable reason and without retries.
 
 ### 6. CQRS Read Model & Query API (8:30 - 10:00)
-- Execute `GET /executions/{executionId}` query:
-  ```bash
-  curl -s -H "Authorization: Bearer $AUTH_TOKEN" \
-    "https://tuyyhzi8w7.execute-api.ap-south-1.amazonaws.com/executions/<executionId>"
-  ```
-- Highlight $O(1)$ DynamoDB `GetItem` response latency (< 15ms).
+- Show the result on the page: type, invoice fields, text, CSV download.
+- Show the item behind it in `hermes-dev-execution-read-model`, and the events behind that in `hermes-dev-event-store`.
 
 ### 7. Observability & X-Ray Distributed Tracing (10:00 - 12:00)
 - Show structured CloudWatch log entries containing correlated `traceId`, `correlationId`, `executionId`, `tenantId`, and `userId`.
@@ -53,16 +51,16 @@ This script provides a structured guide for presenting a live demonstration of H
 - Show AWS X-Ray end-to-end trace map spanning API Gateway → Lambda → DynamoDB → EventBridge → Step Functions.
 
 ### 8. Automated Testing & Verification (12:00 - 13:30)
-- Run zero-dependency unit test suite:
+- Run the unit tests (398, about 6 seconds after the build):
   ```bash
-  npm test
+  npm run build && npm test
   ```
-  *(21 unit tests pass in ~1.1 seconds).*
-- Run live 8-layer critical path smoke test:
+- Run the smoke test against AWS:
   ```bash
   AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
   ```
+- Without AWS: `npm run local` shows the same product on your machine ([`DEVELOPMENT.md`](DEVELOPMENT.md)).
 
 ### 9. Conclusion & Q&A (13:30 - 15:00)
-- Summarize operational metrics: 100% test coverage, 0 DLQ poison messages, 145ms p50 ingestion latency.
+- Summarise with what you can show: the tests, the smoke test, the cost per document ([`COST_ESTIMATES.md`](COST_ESTIMATES.md)), and the recorded load test with its throttling and what was learned from it ([`LOAD_TEST.md`](screenshots/aws/tests/test-03/LOAD_TEST.md)).
 - Open floor for technical defense Q&A.

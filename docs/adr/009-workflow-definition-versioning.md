@@ -16,7 +16,7 @@ Workflow definitions are **immutable once published**:
 - `WorkflowExecutionStarted` event records exact version.
 - SFN state machine deployed per major version (`document-pipeline-v1`).
 - Publishing v2 does not affect in-flight v1 executions.
-- Phase 1: single version from repo JSON. Phase 2: Postgres `workflow_definitions` table.
+- The deployed platform uses the versions in `workflows/templates/`. The registry with its `DRAFT` → `ACTIVE` → `DEPRECATED` lifecycle is in `admin-service` (optional, not deployed).
 
 Custom tenant workflows (Phase 3+) compile to ASL from a validated JSON DSL  still versioned.
 

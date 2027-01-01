@@ -76,8 +76,10 @@ describe('usage-projection handler', () => {
       await handler(createEvent(tc.eventType, '2023-11-15T12:00:00Z') as any);
       
       assert.equal(sendMock.mock.callCount(), 1);
-      const call = sendMock.mock.calls[0].arguments[0].input;
-      
+      const [marker, counter] = sendMock.mock.calls[0].arguments[0].input.TransactItems;
+      assert.equal(marker.Put.Item.PK, 'USAGE_EVENT#evt-123');
+      const call = counter.Update;
+
       assert.equal(call.TableName, 'UsageTable');
       assert.equal(call.Key.PK, 'USAGE#t-1');
       assert.equal(call.Key.SK, 'MONTH#2023-11');
@@ -85,4 +87,17 @@ describe('usage-projection handler', () => {
       assert.equal(call.ExpressionAttributeValues[':one'], 1);
     });
   }
+
+  test('an increment that met another one is repeated at once', async () => {
+    let calls = 0;
+    sendMock.mock.mockImplementation(async () => {
+      if (++calls > 1) return {};
+      throw Object.assign(new Error('cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'None' }, { Code: 'TransactionConflict' }],
+      });
+    });
+    await handler(createEvent(EventTypes.StepCompleted, '2023-11-15T12:00:00Z') as any);
+    assert.equal(calls, 2);
+  });
 });

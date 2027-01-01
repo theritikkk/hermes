@@ -6,13 +6,17 @@ import { check, sleep } from 'k6';
  *
  * Configurable via environment variables:
  *   TARGET_URL      - Live API Gateway URL (mandatory)
+ *   AUTH_TOKEN      - Cognito ID token of a user in the groups User and Service (mandatory).
+ *                     The Service group has no daily upload limit.
  *   PROFILE         - smoke | baseline | stress (default: baseline)
- *   TENANT_ID       - Tenant ID (default: tenant-benchmark)
- *   AUTH_TOKEN      - Cognito ID token (mandatory, see "Getting a token" in DEVELOPMENT.md)
+ *
+ * Every accepted request runs the whole workflow, on a small text file, so
+ * Textract is not called.
  *
  * Usage:
  *   export TARGET_URL="https://<api-id>.execute-api.ap-south-1.amazonaws.com"
- *   k6 run --env TARGET_URL=$TARGET_URL --env AUTH_TOKEN=$AUTH_TOKEN --env PROFILE=smoke benchmarks/k6/load-test.js
+ *   export AUTH_TOKEN=$(./scripts/get-token.sh)
+ *   k6 run --env PROFILE=smoke benchmarks/k6/load-test.js
  */
 
 const profile = (__ENV.PROFILE || 'baseline').toLowerCase();
@@ -46,28 +50,38 @@ export const options = {
 };
 
 const API_URL = (__ENV.TARGET_URL || __ENV.API_URL || '').replace(/\/+$/, '');
-const TENANT_ID = __ENV.TENANT_ID || 'tenant-benchmark';
-const AUTH_TOKEN = __ENV.AUTH_TOKEN || '';
+const headers = {
+  'Content-Type': 'application/json',
+  Authorization: `Bearer ${__ENV.AUTH_TOKEN}`,
+};
 
-export default function () {
-  if (!API_URL) {
-    throw new Error('TARGET_URL or API_URL environment variable is required.');
-  }
-  if (!AUTH_TOKEN) {
-    throw new Error('AUTH_TOKEN environment variable is required.');
-  }
+/** Uploads the file that every request registers. */
+export function setup() {
+  if (!API_URL) throw new Error('TARGET_URL or API_URL environment variable is required.');
+  if (!__ENV.AUTH_TOKEN) throw new Error('AUTH_TOKEN environment variable is required.');
 
+  const permission = http.post(
+    `${API_URL}/uploads`,
+    JSON.stringify({ fileName: 'load-test.txt' }),
+    { headers },
+  );
+  if (permission.status !== 201) {
+    throw new Error(`POST /uploads answered ${permission.status}: ${permission.body}`);
+  }
+  const { s3Key, upload } = permission.json();
+  const file = http.file('Invoice number 1. Hermes load test.', 'load-test.txt', 'text/plain');
+  const sent = http.post(upload.url, Object.assign({}, upload.fields, { file }));
+  if (sent.status >= 300) throw new Error(`The upload answered ${sent.status}: ${sent.body}`);
+  return { s3Key };
+}
+
+export default function ({ s3Key }) {
   const payload = JSON.stringify({
-    s3Key: `k6-benchmarks/${TENANT_ID}/${__VU}-${__ITER}-${Date.now()}.pdf`,
-    contentType: 'application/pdf',
+    s3Key,
+    contentType: 'text/plain',
     workflowName: 'document-pipeline-v1',
     workflowVersion: 1,
   });
-
-  const headers = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${AUTH_TOKEN}`,
-  };
 
   const res = http.post(`${API_URL}/assets`, payload, { headers });
 

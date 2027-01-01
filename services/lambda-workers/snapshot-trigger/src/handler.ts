@@ -2,7 +2,13 @@ import type { DynamoDBStreamEvent } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
-import { DynamoEventStore, replayAggregate } from '@hermes/event-store';
+import { DynamoEventStore, shouldCreateSnapshot } from '@hermes/event-store';
+import {
+  EventEnvelope,
+  SNAPSHOT_SCHEMA_VERSION,
+  applyWorkflowEvent,
+  initialWorkflowExecution,
+} from '@hermes/domain';
 
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
   marshallOptions: { removeUndefinedValues: true },
@@ -33,35 +39,38 @@ export const handler = async (event: DynamoDBStreamEvent) => {
     }
 
     const sequence = newImage.sequence;
-    if (typeof sequence !== 'number' || sequence % threshold !== 0) {
+    if (typeof sequence !== 'number' || !shouldCreateSnapshot(sequence, threshold)) {
       continue;
     }
 
-    const pk = newImage.PK;
-    const aggregateType = newImage.aggregateType;
-    const aggregateId = newImage.aggregateId;
+    const { PK: pk, aggregateType, aggregateId, tenantId } = newImage;
+
+    // Only executions grow long enough to need snapshots, and only their reducer
+    // is shared with the code that resumes from one.
+    if (aggregateType !== 'WorkflowExecution') {
+      continue;
+    }
 
     try {
-      const events = await store.loadStream(aggregateType, aggregateId);
-      
-      const applyEvent = (state: any, ev: any) => {
-        // Reducer logic: simplistic merge for demonstration purposes,
-        // ideally handled by domain logic.
-        return { ...state, ...ev.payload };
-      };
-
-      const aggregateState = replayAggregate(events, {}, applyEvent);
+      // Fold up to this event only. More may have been appended since.
+      const events: EventEnvelope[] = await store.loadStream(aggregateType, aggregateId);
+      const state = events
+        .filter((ev) => ev.sequence <= sequence)
+        .reduce(applyWorkflowEvent, initialWorkflowExecution(aggregateId, tenantId));
 
       await docClient.send(new PutCommand({
         TableName: tableName,
         Item: {
           PK: pk,
           SK: `SNAP#${String(sequence).padStart(10, '0')}`,
-          aggregateState,
-          takenAtSequence: sequence,
-          takenAt: new Date().toISOString(),
-          schemaVersion: 1,
           itemType: 'SNAPSHOT',
+          aggregateType,
+          aggregateId,
+          tenantId,
+          atSequence: sequence,
+          stateJson: JSON.stringify(state),
+          createdAt: new Date().toISOString(),
+          schemaVersion: SNAPSHOT_SCHEMA_VERSION,
         },
       }));
 

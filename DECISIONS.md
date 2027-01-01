@@ -1,6 +1,6 @@
 # Hermes — Architecture Decision Records (ADRs)
 
-This document records the key architectural decisions, trade-offs, context, alternatives considered, and rejected options behind the design of Hermes.
+This document summarises the five decisions that shape Hermes most, with the alternatives that were rejected. The full set of decision records, with its own numbering, is in [`docs/adr`](docs/adr/README.md).
 
 ---
 
@@ -23,9 +23,9 @@ In distributed event-sourced architectures, updating aggregate state in a databa
 
 ### Decision
 Implement the **Transactional Outbox Pattern**:
-1. When handling a command, write the aggregate change and the domain event into the same DynamoDB table transaction (`hermes-dev-event-store`).
-2. Set event outbox status to `PENDING`.
-3. An SQS stream listener (`outbox-publisher`) asynchronously batches events, publishes them to EventBridge, and updates outbox status to `PUBLISHED`.
+1. When handling a command, write all its events and the version check of every aggregate in one DynamoDB transaction (`hermes-dev-event-store`).
+2. Each event is its own outbox entry, stored with `outboxStatus = PENDING`.
+3. An EventBridge Pipe carries the table's stream into an SQS queue. `outbox-publisher` publishes the events to EventBridge in batches and sets `outboxStatus = PUBLISHED`.
 4. A cron-triggered `outbox-republisher` scans for events stranded in `PENDING` status for > 5 minutes and republishes them.
 
 ### Alternatives Considered
@@ -34,11 +34,11 @@ Implement the **Transactional Outbox Pattern**:
 
 ### Rejected Options & Rationale
 - **Inline Publishing**: Rejected due to dual-write vulnerability. If EventBridge is transiently unavailable or throttled, DB writes succeed but downstream events are lost forever.
-- **Direct DynamoDB Streams to Lambda**: Rejected because DynamoDB Streams alone do not provide configurable Dead Letter Queues (DLQ) or retry visibility timeouts without blocking stream processing shard order.
+- **Direct DynamoDB Streams to Lambda**: Rejected because a failing batch blocks its shard: every later event of that shard waits until the batch succeeds or expires. With SQS in between, a bad message is retried on its own and then moves to the DLQ.
 
 ### Consequences
-- **Positive**: Guaranteed at-least-once event delivery, zero lost events, atomic database operations.
-- **Negative**: Sub-second event publishing latency delay (typically ~40–50ms via SQS), consumers must implement idempotent projection logic.
+- **Positive**: At-least-once delivery of every stored event, atomic database operations.
+- **Negative**: Events are published a moment after the command returns (target: within 1 second, not yet measured on AWS), and consumers must be idempotent.
 
 ---
 
@@ -50,7 +50,7 @@ The Event Store is optimized for append-only writes and snapshot replay by `aggr
 ### Decision
 Separate Command and Query Responsibilities (CQRS):
 1. **Command Side**: DynamoDB Single-Table Event Store (`AGG#<type>#<id>`, `EVT#<seq>#<id>`).
-2. **Query Side**: 6 dedicated read-model DynamoDB tables (`execution`, `workflow`, `asset`, `tenant`, `metrics`, `audit`) and an OpenSearch domain for full-text search and analytical aggregations.
+2. **Query Side**: 6 dedicated read-model DynamoDB tables (`execution`, `workflow`, `asset`, `tenant`, `metrics`, `audit`). An OpenSearch domain for full-text search is optional (`enable_opensearch`), because it is billed by the hour.
 3. Event projections (`execution-projection`, `usage-projection`, `opensearch-projection`) consume EventBridge events asynchronously to maintain read models.
 
 ### Alternatives Considered
@@ -58,25 +58,26 @@ Separate Command and Query Responsibilities (CQRS):
 2. **Relational Database (RDS PostgreSQL) for Read Model**: Project events into SQL tables.
 
 ### Rejected Options & Rationale
-- **Single-Table Command + Query**: Rejected because GSI write throughput capacity (WCU) updates would contend with high-throughput event store appends.
+- **Single-Table Command + Query**: Rejected because throttled index writes would slow down the event store, and every new query would change the table that holds the source of truth.
 - **RDS PostgreSQL Read Model**: Rejected because managing connection pools for Lambda projections under high concurrency causes database connection exhaustion (`MaxConnectionsExceeded`).
 
 ### Consequences
-- **Positive**: Fast $O(1)$ query lookups (< 15ms), independent write/read scaling, zero query load on event store.
-- **Negative**: Eventual consistency between event publication and read model update (typically < 200ms).
+- **Positive**: Lookups by key, independent write and read scaling, no query load on the event store.
+- **Negative**: Eventual consistency between the command and the read model. About 70% of a document's write units go to read models.
 
 ---
 
 ## ADR-003: Step Functions Orchestration over Pure Lambda Choreography
 
 ### Context & Problem Statement
-Document processing workflows involve multi-step pipelines (`validate` → `ocr` → `classify` → `projection`). Pure event-driven choreography (workers invoking next workers via EventBridge) makes state tracking, retries, and error visualization complex.
+Document processing workflows involve multi-step pipelines (`validate` → `ocr` → `classify` → `extract`). Pure event-driven choreography (workers invoking next workers via EventBridge) makes state tracking, retries, and error visualization complex.
 
 ### Decision
 Use **AWS Step Functions (JSON-based State Machines)** as the orchestrator:
-1. Define declarative state machine definitions (`workflows/document-pipeline-v1.json`).
+1. Define declarative state machine definitions (`workflows/templates/document-pipeline-v1.json`).
 2. Step Functions manages step states, retries, exponential backoff, and execution history.
-3. Workers run as stateless AWS Lambda activity tasks.
+3. Workers run as stateless Lambda functions and append their own results to the event store.
+4. A step that has used up its retries leads to `saga-compensator`, which rolls the finished steps back.
 
 ### Alternatives Considered
 1. **Choreographed Worker Lambdas**: Workers publish `StepXCompleted` to EventBridge; rule triggers `StepYWorker`.
@@ -88,7 +89,7 @@ Use **AWS Step Functions (JSON-based State Machines)** as the orchestrator:
 
 ### Consequences
 - **Positive**: Clear visual workflow graph in AWS Console, built-in retry logic, explicit execution status tracking.
-- **Negative**: Step Functions state transition charges ($0.025 per 1,000 state transitions), JSONPath payload transformation syntax complexity.
+- **Negative**: Step Functions state transition charges ($0.0285 per 1,000 in Mumbai), JSONPath payload transformation syntax complexity.
 
 ---
 
@@ -100,7 +101,7 @@ Hermes serves multiple enterprise tenants on a shared platform. Strict tenant da
 ### Decision
 1. Standardize authentication using **Amazon Cognito User Pools** with custom claims (`custom:tenantId`) and Cognito Groups (`Admin`, `User`, `Service`).
 2. API Gateway HTTP API validates JWT signatures automatically via `aws_apigatewayv2_authorizer`.
-3. Application handlers (`command-api` & `query-api`) extract caller context using `@hermes/domain` helpers (`extractAuthContext`, `enforceTenantIsolation`, `enforceRBAC`). Non-admin cross-tenant requests throw `TenantIsolationError` returning HTTP 403 Forbidden.
+3. Application handlers (`command-api` & `query-api`) take the caller's identity from the verified claims with `@hermes/domain` helpers (`extractAuthContext`, `enforceTenantIsolation`, `enforceRBAC`). Non-admin cross-tenant requests throw `TenantIsolationError` returning HTTP 403 Forbidden.
 
 ### Alternatives Considered
 1. **Request Body Tenant ID Parameter**: Trust caller-supplied `tenantId` in JSON payload.
@@ -111,8 +112,8 @@ Hermes serves multiple enterprise tenants on a shared platform. Strict tenant da
 - **Database-per-Tenant**: Rejected due to high operational cost and Terraform resource limit constraints.
 
 ### Consequences
-- **Positive**: Defense-in-depth security at both API Gateway and application handler layers, zero risk of tenant data leak.
-- **Negative**: Every call needs a token, also in testing. Unit tests build the claims themselves; the smoke and load tests take a Cognito ID token in `AUTH_TOKEN`.
+- **Positive**: Two independent checks, at API Gateway and in the handlers. Property-based tests cover the tenant rule.
+- **Negative**: Scripts need a real token (`scripts/get-token.sh`). Identity headers work only with `ALLOW_HEADER_AUTH=true`, which no deployed function sets.
 
 ---
 
@@ -125,7 +126,7 @@ Monorepos with heavy testing frameworks (Jest, Mocha) suffer from slow startup t
 Use Node.js v20+ built-in native test runner (`node --test`) combined with `tsx` TypeScript loader:
 ```json
 "scripts": {
-  "test": "node --import tsx --test src/**/*.test.ts"
+  "test": "node --import tsx --test src/*.test.ts"
 }
 ```
 
@@ -134,9 +135,9 @@ Use Node.js v20+ built-in native test runner (`node --test`) combined with `tsx`
 2. **Vitest**: Vite-powered test runner.
 
 ### Rejected Options & Rationale
-- **Jest**: Rejected due to slow initial startup times (~3–5s per package), Babel dependency overhead, and ESM transformation friction.
+- **Jest**: Rejected because of its startup time per package, the Babel dependency, and friction with ESM.
 - **Vitest**: Rejected to maintain zero third-party framework dependencies in core test scripts.
 
 ### Consequences
-- **Positive**: Zero external test framework dependencies, lightning-fast execution speed (< 1.2s for full suite), native TypeScript ESM support.
+- **Positive**: No external test framework, about 6 seconds for all 398 unit tests. `fast-check` generates the inputs of the property-based tests.
 - **Negative**: Requires Node.js >= 20.0.

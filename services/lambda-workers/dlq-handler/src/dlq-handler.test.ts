@@ -147,6 +147,34 @@ describe('dlq-handler', () => {
     assert.equal(callArgs.Item.queueName, 'MyQueue');
   });
 
+  test('records where each kind of message can be redriven', async () => {
+    const event = createEvent([
+      {
+        messageId: 'stream',
+        body: JSON.stringify({
+          dynamodb: { NewImage: { tenantId: { S: 't-1' }, eventId: { S: 'e-1' }, eventType: { S: 'X' } } },
+        }),
+      },
+      {
+        messageId: 'bus',
+        body: JSON.stringify({ 'detail-type': 'X', detail: { tenantId: 't-2', eventId: 'e-2' } }),
+        messageAttributes: { ErrorMessage: { stringValue: 'timed out' } },
+      },
+      { messageId: 'metadata', body: JSON.stringify({ DDBStreamBatchInfo: {} }) },
+    ]);
+
+    await handler(event);
+
+    const items = mockSend.mock.calls.map((c: any) => c.arguments[0].input.Item);
+    assert.deepEqual(items.map((i: any) => i.redriveTarget), ['OUTBOX_QUEUE', 'EVENT_BUS', 'NONE']);
+    assert.deepEqual(items.map((i: any) => i.tenantId), ['t-1', 't-2', 'unknown']);
+    assert.equal(items[1].failureReason, 'timed out');
+    assert.equal(items[0].status, 'OPEN');
+    assert.equal(items[0].rawBody, event.Records[0].body);
+    // The table's TTL attribute (infra/modules/dynamodb-table) is expiresAt.
+    assert.ok(items[0].expiresAt > Date.now() / 1000 + 89 * 86400);
+  });
+
   test('uses DLQ_NAME from env if ARN is missing', async () => {
     const event = createEvent([{
       messageId: 'msg-arn-miss',
@@ -176,7 +204,7 @@ describe('dlq-handler', () => {
     assert.equal(mockSend.mock.calls.length, 1);
   });
 
-  test('logs error for other exceptions during save', async () => {
+  test('throws when the message cannot be stored, so it stays on the DLQ', async () => {
     const err = new Error('Other error');
     mockSend.mock.mockImplementation(async () => { throw err; });
 
@@ -186,8 +214,7 @@ describe('dlq-handler', () => {
       attributes: { ApproximateReceiveCount: '1' }
     }]);
 
-    // Should not throw
-    await handler(event);
+    await assert.rejects(handler(event), /Other error/);
     assert.equal(mockSend.mock.calls.length, 1);
   });
 

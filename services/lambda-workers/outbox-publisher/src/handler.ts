@@ -1,4 +1,16 @@
-import type { SQSEvent, SQSRecord } from 'aws-lambda';
+/**
+ * outbox-publisher
+ *
+ * DynamoDB Stream -> EventBridge Pipe -> outbox SQS queue -> this function -> EventBridge.
+ *
+ * Publishes each PENDING event and then marks its row PUBLISHED. Delivery is at
+ * least once: if the row update fails after a publish, SQS redelivers and the
+ * event goes out twice, so consumers must be idempotent on eventId.
+ *
+ * Records are reported individually (ReportBatchItemFailures), so one bad record
+ * does not make SQS redeliver the ones that already went out.
+ */
+import type { SQSBatchResponse, SQSEvent } from 'aws-lambda';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -12,7 +24,9 @@ const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
 const log = (level: string, message: string, fields: Record<string, unknown>) =>
   console.log(JSON.stringify({ timestamp: new Date().toISOString(), level, service: 'outbox-publisher', message, ...fields }));
 
-export const handler = async (event: SQSEvent) => {
+const SOURCE = 'hermes.outbox-publisher';
+
+export const handler = async (event: SQSEvent): Promise<SQSBatchResponse> => {
   const busName = process.env.EVENT_BUS_NAME;
   const tableName = process.env.EVENT_STORE_TABLE;
 
@@ -20,55 +34,62 @@ export const handler = async (event: SQSEvent) => {
     throw new Error('Missing EVENT_BUS_NAME or EVENT_STORE_TABLE');
   }
 
+  const batchItemFailures: SQSBatchResponse['batchItemFailures'] = [];
+
   for (const record of event.Records) {
-    let ddbRecord;
     try {
-      ddbRecord = JSON.parse(record.body);
+      await publish(record.body, busName, tableName);
     } catch (err) {
-      log('ERROR', 'Failed to parse SQS body', { error: String(err), body: record.body });
-      continue;
+      log('ERROR', 'Failed to publish outbox record', {
+        messageId: record.messageId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      batchItemFailures.push({ itemIdentifier: record.messageId });
     }
+  }
 
-    if (!ddbRecord.dynamodb?.NewImage) {
-      continue;
-    }
+  return { batchItemFailures };
+};
 
-    const newImage = unmarshall(ddbRecord.dynamodb.NewImage as any);
+async function publish(body: string, busName: string, tableName: string): Promise<void> {
+  // A body that does not parse throws, so it ends up in the DLQ instead of being dropped.
+  const ddbRecord = JSON.parse(body);
+  if (!ddbRecord.dynamodb?.NewImage) return;
 
-    if (newImage.outboxStatus !== 'PENDING') {
-      continue;
-    }
+  const item = unmarshall(ddbRecord.dynamodb.NewImage);
+  if (item.outboxStatus !== 'PENDING') return;
 
-    const detail = {
-      eventId: newImage.eventId,
-      eventType: newImage.eventType,
-      eventVersion: newImage.eventVersion,
-      aggregateType: newImage.aggregateType,
-      aggregateId: newImage.aggregateId,
-      tenantId: newImage.tenantId,
-      correlationId: newImage.correlationId,
-      occurredAt: newImage.occurredAt,
-      sequence: newImage.sequence,
-      payload: newImage.payload,
-    };
+  const result = await eventBridge.send(
+    new PutEventsCommand({
+      Entries: [
+        {
+          EventBusName: busName,
+          Source: SOURCE,
+          DetailType: item.eventType,
+          Detail: JSON.stringify({
+            eventId: item.eventId,
+            eventType: item.eventType,
+            eventVersion: item.eventVersion,
+            aggregateType: item.aggregateType,
+            aggregateId: item.aggregateId,
+            tenantId: item.tenantId,
+            correlationId: item.correlationId,
+            occurredAt: item.occurredAt,
+            sequence: item.sequence,
+            payload: item.payload,
+          }),
+        },
+      ],
+    }),
+  );
 
-    const entry = {
-      EventBusName: busName,
-      Source: 'hermes', // adjust if needed
-      DetailType: newImage.eventType,
-      Detail: JSON.stringify(detail),
-    };
+  if (result.FailedEntryCount) {
+    throw new Error(`EventBridge publish failed: ${result.Entries?.[0]?.ErrorMessage ?? 'unknown'}`);
+  }
 
-    const putEventsResponse = await eventBridge.send(new PutEventsCommand({ Entries: [entry] }));
-
-    if (putEventsResponse.FailedEntryCount && putEventsResponse.FailedEntryCount > 0) {
-      log('ERROR', 'EventBridge publish failed', { failedCount: putEventsResponse.FailedEntryCount });
-      throw new Error(`EventBridge publish failed for ${putEventsResponse.FailedEntryCount} entries`);
-    }
-
-    const keys = unmarshall(ddbRecord.dynamodb.Keys as any);
-
-    await docClient.send(new UpdateCommand({
+  const keys = unmarshall(ddbRecord.dynamodb.Keys);
+  await docClient.send(
+    new UpdateCommand({
       TableName: tableName,
       Key: { PK: keys.PK, SK: keys.SK },
       UpdateExpression: 'SET outboxStatus = :published, publishedAt = :now',
@@ -76,13 +97,13 @@ export const handler = async (event: SQSEvent) => {
         ':published': 'PUBLISHED',
         ':now': new Date().toISOString(),
       },
-    }));
+    }),
+  );
 
-    log('INFO', 'Successfully published and updated outbox item', {
-      eventId: newImage.eventId,
-      eventType: newImage.eventType,
-      pk: keys.PK,
-      sk: keys.SK,
-    });
-  }
-};
+  log('INFO', 'Successfully published and updated outbox item', {
+    eventId: item.eventId,
+    eventType: item.eventType,
+    pk: keys.PK,
+    sk: keys.SK,
+  });
+}

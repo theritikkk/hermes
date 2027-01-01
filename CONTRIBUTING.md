@@ -49,12 +49,16 @@ hermes/
 │   ├── event-store/              # DynamoDB Event Store & replay logic
 │   ├── command-handlers/         # Command processing handlers
 │   ├── activity-runner/          # Step Functions worker loop runner
+│   ├── textract/                 # Amazon Textract client shared by ocr and extract
+│   ├── event-schemas/            # JSON Schemas of the events, with contract tests
+│   ├── sdk/typescript/           # Client, CLI and WorkflowBuilder
 │   └── observability/            # Structured logging & X-Ray tracing
 ├── services/                     # Microservices & worker Lambdas
-│   ├── command-api/              # HTTP POST /assets & /step-results API
+│   ├── command-api/              # Uploads, commands, replays, dead letters
 │   ├── query-api/                # HTTP GET CQRS read model queries
 │   ├── lambda-workers/           # Async background event workers
-│   │   ├── outbox-publisher/     # SQS stream publisher
+│   │   ├── saga-compensator/     # Rolls back the steps of a failed execution
+│   │   ├── outbox-publisher/     # Publishes stored events to EventBridge
 │   │   ├── snapshot-trigger/     # DynamoDB Stream aggregate snapshotter
 │   │   ├── dlq-handler/          # Poison message auditor
 │   │   ├── webhook-dispatcher/   # HMAC signed HTTP webhook sender
@@ -63,14 +67,20 @@ hermes/
 │   │   ├── execution-projection/ # Multi-model DynamoDB projection
 │   │   ├── usage-projection/     # Monthly usage counter projection
 │   │   └── opensearch-projection/# NDJSON OpenSearch indexing projection
-│   └── activity-workers/         # Step Functions workflow workers
-│       ├── validate-worker/      # Document header validator
-│       ├── ocr-worker/           # Text extractor
-│       └── classify-worker/      # Document classifier
+│   ├── activity-workers/         # Step Functions workflow workers
+│   │   ├── validate-worker/      # Size, file type, pages, damage
+│   │   ├── ocr-worker/           # Text, with Amazon Textract
+│   │   ├── classify-worker/      # Type of document, with keyword rules
+│   │   └── extract-worker/       # Fields of invoices and receipts
+│   ├── replay-service/           # Java, optional: past states of an execution
+│   ├── admin-service/            # Java, optional: workflow registry
+│   └── ai-workers/               # Python, reference workers
+├── web/app/                      # Sign-in, upload and results pages
+├── workflows/templates/          # Step Functions definitions
 ├── infra/                        # Infrastructure-as-Code (Terraform)
 │   ├── modules/                  # Reusable Terraform infrastructure modules
 │   └── environments/             # Environment manifests (dev, staging)
-└── scripts/                      # Developer CLI automation scripts
+└── scripts/                      # Bundle, deploy, invite, test; local/ runs Hermes without AWS
 ```
 
 ---
@@ -87,7 +97,7 @@ git checkout -b feature/my-new-feature
 
 ### 2. Unit Testing
 
-Write unit tests in `src/**/*.test.ts` alongside your code using Node's native test runner (`node:test`):
+Write unit tests in `src/*.test.ts` next to your code (not in subfolders: Node 20 does not expand `**`) using Node's native test runner (`node:test`):
 
 ```typescript
 import { test, describe } from 'node:test';
@@ -100,9 +110,11 @@ describe('Feature Test', () => {
 });
 ```
 
+Tests that need a database or S3 are named `*.integration.test.ts` and run with `npm run test:integration`.
+
 Run unit tests across workspaces:
 ```bash
-npm test
+npm run build && npm test
 ```
 
 ### 3. Bundling & Deploying to AWS Dev Environment
@@ -115,6 +127,7 @@ npm test
 AWS_REGION=ap-south-1 ./scripts/deploy-lambdas.sh dev
 
 # Execute live AWS smoke test
+export AUTH_TOKEN=$(./scripts/get-token.sh)
 AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
 ```
 
@@ -122,6 +135,7 @@ AWS_REGION=ap-south-1 ./scripts/smoke-test.sh
 
 ## Pull Request Guidelines
 
-1. **Self-Review**: Ensure `npm run build` and `npm test` pass cleanly. If your change touches `admin-service`, `replay-service`, or `ai-workers`, also run `mvn test` / `pytest` directly (or `./scripts/verify-all.sh`) — CI currently only runs the TypeScript suite (see [`TESTING.md`](TESTING.md#10-what-ci-actually-runs)).
+1. **Self-Review**: Ensure `npm run build`, `npm test` and `npm run test:integration` pass. If your change touches `admin-service`, `replay-service`, or `ai-workers`, also run `mvn test` / `pytest` (or `./scripts/verify-all.sh`).
 2. **Commit Messages**: Use clean, descriptive conventional commits (`feat: add usage limit alarm`, `fix: handle SQS retry timeout`).
-3. **CI Pipeline**: PRs must pass the GitHub Actions CI pipeline (`.github/workflows/ci.yml`).
+3. **CI Pipeline**: PRs must pass `.github/workflows/ci.yml` (TypeScript with integration tests, bundles, Terraform) and `app-ci.yml` (TypeScript, Java, Python). Merging does not deploy: `deploy-dev.yml` is started by hand.
+4. **Documentation**: Change the documents in the same pull request. Numbers need a source, and targets are called targets.

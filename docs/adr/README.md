@@ -15,22 +15,27 @@ Each ADR follows the format: **Status  Context  Decision  Consequences  Alternat
 | [001](001-event-sourcing-for-execution-state.md) | Event sourcing for execution state | Accepted |
 | [002](002-cqrs-command-query-separation.md) | CQRS: separate command and query models | Accepted |
 | [003](003-dynamodb-event-store.md) | DynamoDB as the event store | Accepted |
-| [004](004-postgres-for-configuration.md) | PostgreSQL for relational configuration data | Accepted |
-| [005](005-opensearch-as-derived-index.md) | OpenSearch as a derived search index | Accepted |
+| [004](004-postgres-for-configuration.md) | PostgreSQL for relational configuration data | Accepted, optional |
+| [005](005-opensearch-as-derived-index.md) | OpenSearch as a derived search index | Accepted, optional |
 | [006](006-step-functions-as-process-manager.md) | Step Functions as the process manager | Accepted |
 | [007](007-eventbridge-integration-backbone.md) | EventBridge as the integration backbone | Accepted |
 | [008](008-idempotency-at-activity-boundary.md) | Idempotency enforced at the activity boundary | Accepted |
 | [009](009-workflow-definition-versioning.md) | Immutable workflow definition versioning | Accepted |
 | [010](010-platform-not-vertical.md) | Platform scope: not a vertical document processor | Accepted |
-| [011](011-removed-components.md) | Components removed from the original design | Superseded |
+| [011](011-removed-components.md) | Components removed from the original design | Accepted |
 | [012](012-outbox-for-reliable-publish.md) | Transactional outbox for reliable event publish | Accepted |
 | [013](013-nodejs-typescript-lambda-runtime.md) | TypeScript for thin Lambda workers | Accepted |
-| [014](014-java-spring-for-apis.md) | Java 21 + Spring Boot for API services | Accepted |
+| [014](014-java-spring-for-apis.md) | Java + Spring Boot for API services | Superseded by 013 |
 | [015](015-transact-write-for-event-append.md) | `TransactWriteItems` for atomic event append | Accepted |
-| [016](016-dynamodb-streams-outbox.md) | DynamoDB Streams  SQS  outbox publisher | Accepted |
+| [016](016-dynamodb-streams-outbox.md) | DynamoDB Stream → Pipe → SQS → outbox publisher | Accepted |
 | [017](017-tenant-isolation-jwt.md) | Tenant isolation enforced via JWT claims | Accepted |
-| [022](022-ecs-fargate-for-java-apis.md) | ECS Fargate as the runtime for Java API services | Accepted |
-| [023](023-python-ai-workers.md) | Python for AI/ML activity workers | Accepted |
+| [018](018-aggregate-snapshots.md) | Aggregate snapshots | Accepted |
+| [019](019-saga-compensation.md) | Saga compensation | Accepted |
+| [022](022-ecs-fargate-for-java-apis.md) | ECS Fargate as the runtime for Java API services | Superseded |
+| [023](023-python-ai-workers.md) | Python for AI/ML activity workers | Superseded |
+| [024](024-invoice-review-and-readers.md) | Free reading first, and a person approves | Accepted |
+
+Numbers 020 and 021 were never used. [`DECISIONS.md`](../../DECISIONS.md) in the root is a summary with its own numbers 001 to 005.
 
 ---
 
@@ -56,5 +61,5 @@ Some technologies were added speculatively and then removed. These are documente
 | `aws-sdk/secretsmanager` | `pom.xml` comment | Config injected via ECS environment variables; no runtime SDK call needed |
 | `dynamodb-enhanced` | `pom.xml` comment | Raw `DynamoDbClient` gives precise control over `TransactWriteItems` attribute structure |
 | `resilience4j` | `pom.xml` comment | No circuit breaker wired; deferring until DynamoDB throttling is measured in load tests |
-| `aws_schemas_registry` | `eventbridge/main.tf` comment | Single producer + two internal consumers; schema governance is a Phase 3 concern |
+| `aws_schemas_registry` | `eventbridge/main.tf` comment | Single producer + two internal consumers; schemas are JSON files with contract tests instead |
 | Inline `EventPublisher` in command handlers | Handler comments | Creates the exact dual-write anti-pattern the outbox was designed to prevent |

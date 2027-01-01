@@ -12,12 +12,12 @@ EventBridge, SQS, Lambda, and Step Functions all deliver **at least once**. Retr
 
 Every activity worker enforces idempotency with key `(executionId, stepName)`:
 
-1. Check execution read model / idempotency table for completed step.
-2. If complete  return cached output (short-circuit).
-3. If in progress  optional lock via conditional write (Phase 1: rely on SFN serial step execution).
-4. On success  append `StepCompleted` event with output reference (S3 for large payloads).
+1. Load the execution from the event store and look for the step's `StepCompleted`.
+2. If it is there, return the recorded output without doing the work again.
+3. Steps of one execution run one after another in Step Functions. If two attempts still overlap, the version check lets only one append, and the other returns the recorded output.
+4. On success, append `StepCompleted` with the output. Large results, such as the text, go to S3 and the event holds their key.
 
-Command handlers use `(commandId)` or `(tenantId, clientRequestId)` for idempotent command acceptance.
+`command-api` makes `RegisterAsset` idempotent through `assetId`: registering the same asset again returns the first execution.
 
 ## Consequences
 
@@ -29,7 +29,7 @@ Command handlers use `(commandId)` or `(tenantId, clientRequestId)` for idempote
 **Negative**
 
 - Must store step outputs addressable for replay (S3 + pointer in event).
-- Idempotency table adds read before write latency (~single-digit ms).
+- Every step reads the execution's events before it works (one query, snapshots keep it short).
 
 ## Alternatives Considered
 
